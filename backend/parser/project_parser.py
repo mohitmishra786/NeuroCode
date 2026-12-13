@@ -9,12 +9,13 @@ Three-pass architecture for complete cross-file symbol resolution:
 Requires Python 3.11+.
 """
 
+import asyncio
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import tree_sitter_python as tspython
-from tree_sitter import Language, Parser, Node, Query
+from tree_sitter import Language, Node, Parser, Query
 
 from parser.models import (
     ClassInfo,
@@ -241,7 +242,7 @@ class ProjectParser(LoggerMixin):
         
         return True
     
-    def parse_project(self) -> tuple[list[PackageInfo], list[ModuleInfo], list[Relationship]]:
+    def parse_project(self, *, files: list[Path] | None = None) -> tuple[list[PackageInfo], list[ModuleInfo], list[Relationship]]:
         """
         Execute 3-pass parsing on the entire project.
         
@@ -254,7 +255,8 @@ class ProjectParser(LoggerMixin):
             return [], [], []
 
         # Find all Python files
-        files = self._discover_files()
+        if files is None:
+            files = self._discover_files()
         self.log.info("discovered_files", count=len(files), root=str(self.root))
         
         if not files:
@@ -289,48 +291,9 @@ class ProjectParser(LoggerMixin):
         return self.packages, self.modules, self.relationships
     
     async def parse_project_async(self) -> tuple[list[PackageInfo], list[ModuleInfo], list[Relationship]]:
-        """
-        Execute async 3-pass parsing on the entire project.
-        
-        Uses async I/O for file operations.
-        
-        Returns:
-            Tuple of (packages, modules, relationships)
-        """
-        if not self._check_symbol_table_size():
-            self.log.error("aborting_parse_symbol_table_full")
-            return [], [], []
+        """Run the same three passes off the event loop, once per project."""
+        return await asyncio.to_thread(self.parse_project)
 
-        files = await self._discover_files_async()
-        self.log.info("discovered_files", count=len(files), root=str(self.root))
-        
-        if not files:
-            self.log.warning("no_python_files_found", root=str(self.root))
-            return [], [], []
-        
-        self._pass0_packages(files)
-        self.log.info("pass0_complete", packages=len(self.packages))
-        
-        if not self._check_symbol_table_size():
-            return [], [], []
-        
-        self._pass1_discovery(files)
-        self.log.info("pass1_complete", symbols=len(self.symbols))
-        
-        if not self._check_symbol_table_size():
-            return [], [], []
-        
-        await self._pass2_local_ast_async(files)
-        self.log.info("pass2_complete", modules=len(self.modules))
-        
-        if not self._check_symbol_table_size():
-            return [], [], []
-        
-        self._pass3_linker()
-        self.log.info("pass3_complete", relationships=len(self.relationships))
-        
-        return self.packages, self.modules, self.relationships
-    
     def _discover_files(self) -> list[Path]:
         """
         Find all Python files under the project root (sync).
@@ -382,143 +345,6 @@ class ProjectParser(LoggerMixin):
         files.sort(key=lambda p: str(p))
         return files
 
-    async def _discover_files_async(self) -> list[Path]:
-        """
-        Find all Python files asynchronously.
-
-        Same security rules as :meth:`_discover_files` (external symlink
-        rejection, ignore re-check on resolved path, original path kept).
-        """
-        import asyncio
-
-        files: list[Path] = []
-        visited: set[str] = set()
-        root_resolved = self.root.resolve(strict=False)
-
-        def process_path(file_path: Path) -> Path | None:
-            if self._should_ignore(file_path):
-                return None
-            try:
-                resolved = file_path.resolve(strict=False)
-            except (OSError, RuntimeError) as e:
-                self.log.warning(
-                    "path_resolution_failed",
-                    path=str(file_path),
-                    error=str(e),
-                )
-                return None
-
-            canonical = str(resolved)
-            if canonical in visited:
-                self.log.warning("skipping_symlink_cycle", path=canonical)
-                return None
-
-            visited.add(canonical)
-
-            if self._should_ignore(resolved):
-                return None
-
-            try:
-                resolved.relative_to(root_resolved)
-            except ValueError:
-                self.log.warning(
-                    "skipping_external_symlink",
-                    path=str(file_path),
-                    target=str(resolved),
-                )
-                return None
-
-            return file_path
-
-        loop = asyncio.get_event_loop()
-
-        for file_path in self.root.rglob("*.py"):
-            result = await loop.run_in_executor(None, process_path, file_path)
-            if result:
-                files.append(result)
-
-        return sorted(files, key=lambda p: str(p))
-    
-    async def _pass2_local_ast_async(self, files: list[Path]) -> None:
-        """
-        Parse each file asynchronously and extract definitions + references.
-        """
-        import asyncio
-        from concurrent.futures import ThreadPoolExecutor
-        
-        semaphore = asyncio.Semaphore(4)
-        
-        async def parse_with_limit(file_path: Path) -> None:
-            async with semaphore:
-                self._parse_file(file_path)
-        
-        tasks = [parse_with_limit(f) for f in files]
-        
-        for i, task in enumerate(asyncio.as_completed(tasks)):
-            await task
-            if (i + 1) % 50 == 0:
-                self.log.info("parsing_progress", completed=i + 1, total=len(files))
-        
-        for file_path in files:
-            try:
-                self._parse_file(file_path)
-            except Exception as e:
-                error_msg = f"{file_path}: {e}"
-                self.errors.append(error_msg)
-                self.log.warning("parse_error", path=str(file_path), error=str(e))
-        """
-        Find all Python files in the project.
-
-        Handles symlinks and prevents infinite loops from circular symlinks.
-
-        Returns:
-            Sorted list of Python file paths
-        """
-        files = []
-        visited = set()
-        
-        for file_path in self.root.rglob("*.py"):
-            # Resolve symlinks to actual path
-            try:
-                resolved_path = file_path.resolve(strict=False)
-            except (OSError, RuntimeError) as e:
-                self.log.warning(
-                    "path_resolution_failed",
-                    path=str(file_path),
-                    error=str(e),
-                )
-                continue
-            
-            # Check for symlink cycles
-            canonical_path = str(resolved_path)
-            if canonical_path in visited:
-                self.log.warning(
-                    "skipping_symlink_cycle",
-                    path=canonical_path,
-                )
-                continue
-            
-            visited.add(canonical_path)
-            
-            # Skip ignored paths
-            if self._should_ignore(resolved_path):
-                continue
-            
-            # Skip symlinks that point outside project (security)
-            try:
-                resolved_path.relative_to(self.root)
-            except ValueError:
-                self.log.warning(
-                    "skipping_external_symlink",
-                    path=str(file_path),
-                    target=str(resolved_path),
-                )
-                continue
-            
-            files.append(file_path)
-        
-        return sorted(files)
-    
     def _should_ignore(self, path: Path) -> bool:
         """Check if a path should be ignored using O(1) directory name lookup."""
         # Check directory names for O(1) lookup
@@ -964,7 +790,7 @@ class ProjectParser(LoggerMixin):
                 
                 if target:
                     self._process_definition(
-                        target, content, module, file_id, 
+                        target, content, module, file_id,
                         parent_qualified, parent_class, decs
                     )
                 pending_decorators = []
@@ -1013,7 +839,7 @@ class ProjectParser(LoggerMixin):
         """Process a function or class definition."""
         if node.type == "function_definition":
             func = self._parse_function(
-                node, content, file_id, parent_qualified, 
+                node, content, file_id, parent_qualified,
                 is_method=parent_class is not None,
                 decorators=decorators,
             )
@@ -1258,7 +1084,7 @@ class ProjectParser(LoggerMixin):
         
         # Check for abstractness
         is_abstract = any(
-            d.name in ("abstractmethod", "ABC", "ABCMeta") 
+            d.name in ("abstractmethod", "ABC", "ABCMeta")
             for d in (decorators or [])
         ) or any(b in ("ABC", "ABCMeta") for b in bases)
         
@@ -1357,7 +1183,7 @@ class ProjectParser(LoggerMixin):
         """Calculate cyclomatic complexity of a block."""
         complexity = 1
         decision_types = {
-            "if_statement", "elif_clause", "for_statement", 
+            "if_statement", "elif_clause", "for_statement",
             "while_statement", "except_clause", "with_statement",
             "and", "or", "conditional_expression",
         }
@@ -1380,7 +1206,7 @@ class ProjectParser(LoggerMixin):
             if func.location:
                 # Find the function node in the tree
                 func_refs = self._extract_refs_in_range(
-                    root, content, 
+                    root, content,
                     func.location.start_byte, func.location.end_byte,
                     func.id
                 )
@@ -1397,7 +1223,7 @@ class ProjectParser(LoggerMixin):
                     method.references = method_refs
     
     def _extract_refs_in_range(
-        self, root: Node, content: bytes, 
+        self, root: Node, content: bytes,
         start_byte: int, end_byte: int, context_id: str
     ) -> list[SymbolReference]:
         """Extract references within a byte range."""
@@ -1444,7 +1270,7 @@ class ProjectParser(LoggerMixin):
             # Create CONTAINS relationships
             self._create_contains_relationships(module, file_id)
             
-            # Resolve import relationships  
+            # Resolve import relationships
             self._resolve_imports(module, file_id)
             
             # Resolve function calls

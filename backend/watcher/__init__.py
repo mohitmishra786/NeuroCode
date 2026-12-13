@@ -5,7 +5,7 @@ File system monitoring for incremental updates.
 Requires Python 3.11+.
 """
 
-from watcher.file_watcher import FileWatcher
 from watcher.debouncer import Debouncer
+from watcher.file_watcher import FileWatcher
 
 __all__ = ["FileWatcher", "Debouncer"]

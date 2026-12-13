@@ -28,14 +28,14 @@ classifiers = [
 keywords = ["code-visualization", "ast", "graph", "neo4j", "tree-sitter"]
 
 dependencies = [
-    "fastapi==0.139.2",
-    "uvicorn[standard]==0.51.0",
-    "neo4j==5.17.0",
+    "fastapi==0.140.13",
+    "uvicorn[standard]==0.52.0",
+    "neo4j==6.2.0",
     "tree-sitter==0.26.0",
     "tree-sitter-python==0.25.0",
-    "watchdog==4.0.0",
-    "pydantic==2.6.1",
-    "pydantic-settings==2.1.0",
+    "watchdog==7.1.1",
+    "pydantic==2.14.4",
+    "pydantic-settings==2.14.2",
     "structlog==26.1.0",
     "httpx==0.26.0",
     "websockets==16.1.1",
@@ -49,7 +49,7 @@ dev = [
     "ruff>=0.16.0",
     "mypy>=2.3.0",
     "black>=24.1.0",
-    "pre-commit>=4.6.0",
+    "pre-commit>=4.6.1",
 ]
 
 [project.urls]

@@ -6,9 +6,8 @@ Requires Python 3.11+.
 """
 
 from collections import defaultdict
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Iterator
-from uuid import UUID
 
 from parser.models import (
     ClassInfo,
@@ -16,7 +15,6 @@ from parser.models import (
     ModuleInfo,
     Relationship,
     RelationshipType,
-    AccessType,
 )
 from utils.logger import LoggerMixin
 
@@ -35,8 +33,8 @@ class RelationshipExtractor(LoggerMixin):
 
     def __init__(self) -> None:
         """Initialize the relationship extractor."""
-        # Maps qualified names to UUIDs for cross-referencing
-        self._name_to_id: dict[str, UUID] = {}
+        # Maps qualified names to node IDs for cross-referencing
+        self._name_to_id: dict[str, str] = {}
         # Maps module paths to qualified names
         self._path_to_module: dict[Path, str] = {}
         # Call graph: caller -> list of callees
@@ -111,7 +109,8 @@ class RelationshipExtractor(LoggerMixin):
         return relationships
 
     def _build_name_mapping(self, modules: list[ModuleInfo]) -> None:
-        """Build a mapping from qualified names to UUIDs."""
+        """Build a mapping from qualified names to node IDs."""
+        self._call_graph.clear()
         self._name_to_id.clear()
         self._path_to_module.clear()
 
@@ -304,9 +303,9 @@ class RelationshipExtractor(LoggerMixin):
         name: str,
         module: ModuleInfo,
         parent_class: ClassInfo | None = None,
-    ) -> UUID | None:
+    ) -> str | None:
         """
-        Resolve a name to its UUID.
+        Resolve a name to its node ID.
 
         Searches in this order:
         1. Current class (if applicable)
@@ -320,7 +319,7 @@ class RelationshipExtractor(LoggerMixin):
             parent_class: Parent class context (if in a method)
 
         Returns:
-            UUID if found, None otherwise
+            Node ID if found, None otherwise
         """
         # Handle attribute access (a.b.c)
         if "." in name:
@@ -414,12 +413,12 @@ class RelationshipExtractor(LoggerMixin):
             return f"{base}.{module_name}"
         return base
 
-    def get_node_id(self, qualified_name: str) -> UUID | None:
-        """Get the UUID for a qualified name."""
+    def get_node_id(self, qualified_name: str) -> str | None:
+        """Get the node ID for a qualified name."""
         return self._name_to_id.get(qualified_name)
 
     def get_all_relationships_for_node(
-        self, node_id: UUID, relationships: list[Relationship]
+        self, node_id: str, relationships: list[Relationship]
     ) -> list[Relationship]:
         """Get all relationships involving a specific node."""
         return [
@@ -430,9 +429,9 @@ class RelationshipExtractor(LoggerMixin):
 
     def build_dependency_graph(
         self, relationships: list[Relationship]
-    ) -> dict[UUID, set[UUID]]:
+    ) -> dict[str, set[str]]:
         """Build a dependency graph from relationships."""
-        graph: dict[UUID, set[UUID]] = defaultdict(set)
+        graph: dict[str, set[str]] = defaultdict(set)
 
         for rel in relationships:
             if rel.relationship_type in (

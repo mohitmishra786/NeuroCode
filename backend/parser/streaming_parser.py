@@ -6,14 +6,13 @@ Requires Python 3.11+.
 """
 
 import asyncio
-from collections import deque
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Iterator
 
+from parser.models import ModuleInfo, PackageInfo, Relationship
 from parser.project_parser import ProjectParser
-from parser.models import PackageInfo, ModuleInfo, Relationship
-from utils.logger import LoggerMixin
 from utils.config import get_settings
+from utils.logger import LoggerMixin
 
 
 class StreamingProjectParser(LoggerMixin):
@@ -52,19 +51,15 @@ class StreamingProjectParser(LoggerMixin):
 
     async def _discover_files_async(self) -> list[Path]:
         """Discover files asynchronously using thread pool."""
-        def discover():
-            return self._base_parser._discover_files()
-        return await asyncio.to_thread(discover)
+        return await asyncio.to_thread(self._base_parser._discover_files)
 
     async def _parse_chunk_async(self, chunk_files: list[Path]) -> tuple[list[PackageInfo], list[ModuleInfo], list[Relationship], list[str]]:
         """Parse a single chunk asynchronously."""
-        def parse():
-            chunk_parser = ProjectParser(self.root)
-            chunk_parser._discover_files = lambda files=chunk_files: files
-            return chunk_parser.parse_project()
-
-        packages, modules, relationships = await asyncio.to_thread(parse)
-        return packages, modules, relationships, []
+        parser = ProjectParser(self.root)
+        packages, modules, relationships = await asyncio.to_thread(
+            parser.parse_project, files=chunk_files
+        )
+        return packages, modules, relationships, parser.errors
 
     async def parse_project_parallel(self) -> tuple[list[PackageInfo], list[ModuleInfo], list[Relationship], list[str]]:
         """
@@ -109,7 +104,8 @@ class StreamingProjectParser(LoggerMixin):
         all_results = await gather_with_errors()
 
         seen_ids = set()
-        for packages, modules, relationships, _ in all_results:
+        for packages, modules, relationships, errors in all_results:
+            self._errors.extend(errors)
             self._modules.extend(modules)
             self._relationships.extend(relationships)
 
@@ -157,9 +153,7 @@ class StreamingProjectParser(LoggerMixin):
 
             try:
                 chunk_parser = ProjectParser(self.root)
-                chunk_parser._discover_files = lambda files=chunk_files: files
-
-                packages, modules, relationships = chunk_parser.parse_project()
+                packages, modules, relationships = chunk_parser.parse_project(files=chunk_files)
 
                 self._packages.extend(packages)
                 self._modules.extend(modules)
@@ -175,7 +169,8 @@ class StreamingProjectParser(LoggerMixin):
 
                 self._processed_files += len(chunk_files)
 
-                yield packages, modules, relationships, []
+                self._errors.extend(chunk_parser.errors)
+                yield packages, modules, relationships, chunk_parser.errors
 
                 del chunk_parser
 

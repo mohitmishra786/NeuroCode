@@ -11,23 +11,13 @@ import pytest
 class TestLoggerOptimization:
     """Test cases for logger optimization."""
 
-    def test_app_context_is_cached(self) -> None:
-        """Test that app context cache dict is reused across calls."""
-        import utils.logger as logger_mod
+    def test_app_context_is_cached(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from importlib import import_module
 
-        # Direct assignment + function from module __dict__ (structlog may proxy attrs)
-        logger_mod._app_context_cache = {
-            "app": "CachedApp",
-            "version": "9.9.9",
-            "environment": "test",
-        }
-        get_ctx = logger_mod.__dict__.get("_get_app_context")
-        if get_ctx is None:
-            pytest.skip("_get_app_context not exposed on logger module")
-        ctx = get_ctx()
-        assert ctx["app"] == "CachedApp"
-        assert get_ctx() is logger_mod._app_context_cache
-
+        logger_mod = import_module("utils.logger")
+        monkeypatch.setattr(logger_mod, "_app_context_cache", None)
+        context = logger_mod._get_app_context()
+        assert context is logger_mod._get_app_context()
 
     def test_sanitize_value_handles_large_objects(self) -> None:
         """Test that large objects are properly sanitized."""

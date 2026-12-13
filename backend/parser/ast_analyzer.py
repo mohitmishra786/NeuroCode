@@ -11,11 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from parser.models import (
-    FunctionInfo,
-    ClassInfo,
     ModuleInfo,
-    VariableInfo,
-    SourceLocation,
 )
 from utils.logger import LoggerMixin
 

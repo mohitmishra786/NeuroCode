@@ -194,7 +194,7 @@ def test_logger_mixin_creates_unique_loggers():
 """
 
 
-def run_tests(test_code, test_name):
+def run_tests(test_code: str, test_name: str) -> bool:
     """Run a block of test code."""
     print(f"\n=== Running {test_name} ===")
     try:
@@ -208,7 +208,7 @@ def run_tests(test_code, test_name):
         return False
 
 
-def main():
+def main() -> bool:
     """Run all unit tests."""
     print("Running Critical Fixes Unit Tests")
     print("=" * 50)

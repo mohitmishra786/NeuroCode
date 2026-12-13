@@ -55,7 +55,7 @@ def helper_{j}_{k}():
         
         return project_dir
 
-    def test_streaming_parse_processes_all_files(self, large_project_dir: Path):
+    def test_streaming_parse_processes_all_files(self, large_project_dir: Path) -> None:
         """Test that streaming parser processes all files."""
         parser = StreamingProjectParser(large_project_dir, chunk_size=50)
         
@@ -70,7 +70,7 @@ def helper_{j}_{k}():
         assert len(modules) > 150  # At least 150 module files
         assert len(errors) == 0
 
-    def test_chunk_size_respected(self, large_project_dir: Path):
+    def test_chunk_size_respected(self, large_project_dir: Path) -> None:
         """Test that parser respects chunk size."""
         chunk_size = 30
         parser = StreamingProjectParser(large_project_dir, chunk_size=chunk_size)
@@ -84,7 +84,7 @@ def helper_{j}_{k}():
         # Parser should use multiple chunks
         assert chunk_count >= 2
 
-    def test_get_progress(self, large_project_dir: Path):
+    def test_get_progress(self, large_project_dir: Path) -> None:
         """Test progress tracking during parsing."""
         parser = StreamingProjectParser(large_project_dir, chunk_size=50)
         
@@ -99,7 +99,7 @@ def helper_{j}_{k}():
         assert progress["processed"] > 0
         assert progress["total"] > 0
 
-    def test_get_final_results(self, large_project_dir: Path):
+    def test_get_final_results(self, large_project_dir: Path) -> None:
         """Test getting accumulated results."""
         parser = StreamingProjectParser(large_project_dir, chunk_size=100)
         
@@ -114,7 +114,7 @@ def helper_{j}_{k}():
         assert len(relationships) > 0
         assert len(errors) >= 0
 
-    def test_handles_invalid_files(self, tmp_path: Path):
+    def test_handles_invalid_files(self, tmp_path: Path) -> None:
         """Test that parser handles invalid files gracefully."""
         project_dir = tmp_path / "test_project"
         project_dir.mkdir()
@@ -137,7 +137,7 @@ def helper_{j}_{k}():
         # Should still process valid file
         assert len(modules) > 0
 
-    def test_deduplicates_packages(self, large_project_dir: Path):
+    def test_deduplicates_packages(self, large_project_dir: Path) -> None:
         """Test that packages are deduplicated across chunks."""
         parser = StreamingProjectParser(large_project_dir, chunk_size=50)
         
@@ -160,11 +160,11 @@ class TestTreeSitterRecursionLimit:
         """Create parser with recursion limit."""
         return TreeSitterParser(max_depth=500)
 
-    def test_parser_has_max_depth(self, parser: TreeSitterParser):
+    def test_parser_has_max_depth(self, parser: TreeSitterParser) -> None:
         """Test that parser has max depth configured."""
         assert parser._max_depth == 500
 
-    def test_max_depth_limits_recursion(self, parser: TreeSitterParser, tmp_path: Path):
+    def test_max_depth_limits_recursion(self, parser: TreeSitterParser, tmp_path: Path) -> None:
         """Test that deeply nested code doesn't cause stack overflow."""
         # Create deeply nested code (200 levels)
         nested_code = ""
@@ -181,7 +181,7 @@ class TestTreeSitterRecursionLimit:
         module = parser.parse_file(test_file)
         assert module is not None
 
-    def test_shallow_code_parses_correctly(self, parser: TreeSitterParser, tmp_path: Path):
+    def test_shallow_code_parses_correctly(self, parser: TreeSitterParser, tmp_path: Path) -> None:
         """Test that normal code parses correctly with limit set."""
         test_file = tmp_path / "normal.py"
         test_file.write_text('''
@@ -206,7 +206,7 @@ def normal_function():
         assert module.classes[0].name == "NormalClass"
         assert module.functions[0].name == "normal_function"
 
-    def test_exceeding_limit_is_handled(self, parser: TreeSitterParser, tmp_path: Path):
+    def test_exceeding_limit_is_handled(self, parser: TreeSitterParser, tmp_path: Path) -> None:
         """Test that code exceeding limit is handled gracefully."""
         # Create code deeper than max_depth
         nested_code = ""
@@ -227,6 +227,18 @@ def normal_function():
         """Create parser with custom recursion limit."""
         return TreeSitterParser(max_depth=100)
 
-    def test_custom_limit_is_respected(self, parser_custom_limit: TreeSitterParser):
+    def test_custom_limit_is_respected(self, parser_custom_limit: TreeSitterParser) -> None:
         """Test that custom limit is set."""
         assert parser_custom_limit._max_depth == 100
+
+
+async def test_async_project_matches_single_pass(tmp_path: Path) -> None:
+    from parser.project_parser import ProjectParser
+
+    (tmp_path / "a.py").write_text("from b import helper\ndef caller(): return helper()\n")
+    (tmp_path / "b.py").write_text("def helper(): return 1\n")
+    _, expected, expected_edges = ProjectParser(tmp_path).parse_project()
+    _, modules, edges = await ProjectParser(tmp_path).parse_project_async()
+    assert len(modules) == 2
+    assert [m.id for m in modules] == [m.id for m in expected]
+    assert edges == expected_edges

@@ -18,7 +18,7 @@ class TestRequestIDMiddleware:
         app = FastAPI()
 
         @app.get("/test")
-        async def test_endpoint() -> dict:
+        async def test_endpoint() -> dict[str, str | None]:
             from api.middleware.request_id import get_request_id
             return {"request_id": get_request_id()}
 
@@ -38,7 +38,7 @@ class TestRequestIDMiddleware:
         app = FastAPI()
 
         @app.get("/test")
-        async def test_endpoint() -> dict:
+        async def test_endpoint() -> dict[str, str | None]:
             from api.middleware.request_id import get_request_id
             return {"request_id": get_request_id()}
 
@@ -58,7 +58,7 @@ class TestRequestIDMiddleware:
         app = FastAPI()
 
         @app.get("/test")
-        async def test_endpoint() -> dict:
+        async def test_endpoint() -> dict[str, str | None]:
             return {"status": "ok"}
 
         app.add_middleware(RequestIDMiddleware)

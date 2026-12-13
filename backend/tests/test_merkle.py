@@ -25,7 +25,7 @@ class TestHashCalculator:
         """Create a parser instance."""
         return TreeSitterParser()
 
-    def test_hash_module(self, hasher: HashCalculator, parser: TreeSitterParser, sample_python_code: str):
+    def test_hash_module(self, hasher: HashCalculator, parser: TreeSitterParser, sample_python_code: str) -> None:
         """Test module hashing."""
         module = parser.parse_content(sample_python_code, Path("test.py"))
         hash1 = hasher.hash_module(module)
@@ -39,7 +39,7 @@ class TestHashCalculator:
 
         assert hash1 == hash2
 
-    def test_hash_changes_with_content(self, hasher: HashCalculator, parser: TreeSitterParser):
+    def test_hash_changes_with_content(self, hasher: HashCalculator, parser: TreeSitterParser) -> None:
         """Test that hash changes when content changes."""
         code1 = "def foo(): return 1"
         code2 = "def foo(): return 2"
@@ -52,7 +52,7 @@ class TestHashCalculator:
 
         assert hash1 != hash2
 
-    def test_hash_function(self, hasher: HashCalculator, parser: TreeSitterParser, sample_python_code: str):
+    def test_hash_function(self, hasher: HashCalculator, parser: TreeSitterParser, sample_python_code: str) -> None:
         """Test function hashing."""
         module = parser.parse_content(sample_python_code, Path("test.py"))
         func = next(f for f in module.functions if f.name == "standalone_function")
@@ -61,7 +61,7 @@ class TestHashCalculator:
         assert hash1 is not None
         assert len(hash1) == 64
 
-    def test_hash_class(self, hasher: HashCalculator, parser: TreeSitterParser, sample_python_code: str):
+    def test_hash_class(self, hasher: HashCalculator, parser: TreeSitterParser, sample_python_code: str) -> None:
         """Test class hashing."""
         module = parser.parse_content(sample_python_code, Path("test.py"))
         cls = next(c for c in module.classes if c.name == "BaseClass")
@@ -70,7 +70,7 @@ class TestHashCalculator:
         assert hash1 is not None
         assert len(hash1) == 64
 
-    def test_hash_tree(self, hasher: HashCalculator, parser: TreeSitterParser, sample_python_code: str):
+    def test_hash_tree(self, hasher: HashCalculator, parser: TreeSitterParser, sample_python_code: str) -> None:
         """Test tree hashing."""
         module = parser.parse_content(sample_python_code, Path("test.py"))
         tree_hashes = hasher.hash_tree(module)
@@ -81,7 +81,7 @@ class TestHashCalculator:
         assert "test.DerivedClass" in tree_hashes
         assert "test.standalone_function" in tree_hashes
 
-    def test_compare_hashes(self, hasher: HashCalculator):
+    def test_compare_hashes(self, hasher: HashCalculator) -> None:
         """Test hash comparison."""
         old_hashes = {
             "module.a": "hash_a",
@@ -101,7 +101,7 @@ class TestHashCalculator:
         assert "module.b" in modified
         assert "module.a" not in modified
 
-    def test_hash_stability(self, hasher: HashCalculator, parser: TreeSitterParser, sample_python_code: str):
+    def test_hash_stability(self, hasher: HashCalculator, parser: TreeSitterParser, sample_python_code: str) -> None:
         """Test that hashes are stable across multiple calculations."""
         module = parser.parse_content(sample_python_code, Path("test.py"))
 
@@ -110,7 +110,7 @@ class TestHashCalculator:
 
         assert hashes1 == hashes2
 
-    def test_hash_without_docstrings(self, parser: TreeSitterParser):
+    def test_hash_without_docstrings(self, parser: TreeSitterParser) -> None:
         """Test hashing with docstrings excluded."""
         hasher_with = HashCalculator(include_docstrings=True)
         hasher_without = HashCalculator(include_docstrings=False)

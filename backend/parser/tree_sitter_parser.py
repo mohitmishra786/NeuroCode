@@ -91,7 +91,7 @@ class TreeSitterParser(LoggerMixin):
         file_key = str(file_path).replace("\\", "/")
         module.id = file_key
         if not module.qualified_name:
-            module.qualified_name = module.name or file_path.stem
+            module.name = file_path.stem
 
         for imp in module.imports:
             if not imp.id:

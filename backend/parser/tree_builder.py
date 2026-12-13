@@ -6,8 +6,10 @@ suitable for hierarchical graph visualization (e.g., React Flow).
 """
 
 from pathlib import Path
-from typing import Any, Dict, List, Optional
-from parser.models import ParseResult, ModuleInfo, ClassInfo, FunctionInfo, VariableInfo
+from typing import Any
+
+from parser.models import ClassInfo, FunctionInfo, ModuleInfo, ParseResult, VariableInfo
+
 
 class TreeBuilder:
     """Builds a hierarchical tree from flat parse results."""
@@ -15,16 +17,16 @@ class TreeBuilder:
     def __init__(self, parse_result: ParseResult, root_path: str):
         self.result = parse_result
         self.root_path = Path(root_path)
-        self.tree: Dict[str, Any] = {
+        self.tree: dict[str, Any] = {
             "id": "root",
             "type": "root",
             "label": "Project Root",
             "children": []
         }
         # hierarchy: package_path -> node_dict
-        self._package_map: Dict[str, Dict[str, Any]] = {}
+        self._package_map: dict[str, dict[str, Any]] = {}
 
-    def build(self) -> Dict[str, Any]:
+    def build(self) -> dict[str, Any]:
         """Execute the tree building process."""
         for module in self.result.modules:
             self._process_module(module)
@@ -41,7 +43,7 @@ class TreeBuilder:
         except ValueError:
             return ""
 
-    def _get_or_create_package(self, package_path: str) -> Dict[str, Any]:
+    def _get_or_create_package(self, package_path: str) -> dict[str, Any]:
         """
         Recursively create package nodes.
         """
@@ -78,12 +80,12 @@ class TreeBuilder:
 
         return self._package_map[package_path]
 
-    def _process_module(self, module: ModuleInfo):
+    def _process_module(self, module: ModuleInfo) -> None:
         """Convert a module and its contents into nodes."""
         package_path = self._get_package_path(module.path)
         parent_package = self._get_or_create_package(package_path)
         
-        module_node = {
+        module_node: dict[str, Any] = {
             "id": module.id,
             "type": "module",
             "label": module.name,
@@ -110,9 +112,9 @@ class TreeBuilder:
 
         parent_package["children"].append(module_node)
 
-    def _process_class(self, cls: ClassInfo) -> Dict[str, Any]:
+    def _process_class(self, cls: ClassInfo) -> dict[str, Any]:
         """Convert class info to node."""
-        class_node = {
+        class_node: dict[str, Any] = {
             "id": cls.id,
             "type": "class",
             "label": cls.name,
@@ -132,7 +134,7 @@ class TreeBuilder:
 
         return class_node
 
-    def _process_function(self, func: FunctionInfo) -> Dict[str, Any]:
+    def _process_function(self, func: FunctionInfo) -> dict[str, Any]:
         """Convert function info to node."""
         # Functions are typically leaves, but could contain inner functions/variables
         return {
@@ -146,10 +148,10 @@ class TreeBuilder:
                 "level": "function"
             },
             # Could add local variables here if needed
-            "children": [] 
+            "children": []
         }
 
-    def _process_variable(self, var: VariableInfo) -> Dict[str, Any]:
+    def _process_variable(self, var: VariableInfo) -> dict[str, Any]:
         """Convert variable info to node."""
         return {
             "id": var.id,
