@@ -135,19 +135,7 @@ def main() -> None:
         action="store_true",
         help="Clear existing graph data before parsing",
     )
-    arg_parser.add_argument(
-        "--max-depth",
-        type=int,
-        default=None,
-        help="Maximum depth to parse (e.g., 2 = packages/modules and classes, 3 = include methods)",
-    )
-    arg_parser.add_argument(
-        "--include-variables",
-        action="store_true",
-        default=False,
-        help="Include module and class variables in the graph (can increase noise)",
-    )
-    
+
     args = arg_parser.parse_args()
     
     if not args.path.exists():

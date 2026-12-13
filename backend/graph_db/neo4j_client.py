@@ -683,6 +683,7 @@ class Neo4jClient(LoggerMixin):
             for func in module.functions:
                 await self.create_function(func, str(module.id))
                 total_created += 1
+                total_created += await self._create_nested_functions(func)
 
             for var in module.variables:
                 await self.create_variable(var, str(module.id))
@@ -691,12 +692,22 @@ class Neo4jClient(LoggerMixin):
         self.log.info("bulk_nodes_created", count=total_created)
         return total_created
 
+    async def _create_nested_functions(self, func: FunctionInfo) -> int:
+        """Recursively create functions defined inside ``func``."""
+        created = 0
+        for nested in func.nested_functions:
+            await self.create_function(nested, str(func.id))
+            created += 1
+            created += await self._create_nested_functions(nested)
+        return created
+
     async def _create_class_recursive(self, cls: ClassInfo, parent_id: str) -> None:
         """Recursively create a class and its members."""
         class_id = await self.create_class(cls, parent_id)
 
         for method in cls.methods:
             await self.create_function(method, class_id)
+            await self._create_nested_functions(method)
 
         for var in cls.all_variables:
             await self.create_variable(var, class_id)

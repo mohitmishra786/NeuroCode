@@ -6,6 +6,7 @@ Requires Python 3.11+.
 """
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -51,15 +52,30 @@ class ChangeDetector(LoggerMixin):
     Maintains a cache of hashes and provides efficient
     incremental change detection with improved cross-file propagation.
     Thread-safe with async support.
+
+    The parse function is injectable so incremental re-parses produce
+    canonical modules (ProjectParser semantics) instead of the legacy
+    absolute-path IDs of the default TreeSitterParser.
     """
 
-    def __init__(self) -> None:
-        """Initialize the change detector."""
-        self._parser = TreeSitterParser()
+    def __init__(self, parse_fn: Callable[[Path], ModuleInfo] | None = None) -> None:
+        """Initialize the change detector.
+
+        Args:
+            parse_fn: Optional single-file parser. Defaults to
+                ``TreeSitterParser().parse_file``. Incremental indexing
+                injects the canonical project parser instead.
+        """
+        self._default_parser = TreeSitterParser()
+        self._parse_fn = parse_fn or self._default_parser.parse_file
         self._hasher = HashCalculator()
         self._hash_cache: dict[Path, dict[str, str]] = {}
         self._module_cache: dict[Path, ModuleInfo] = {}
         self._lock = asyncio.Lock()
+
+    def set_parse_fn(self, parse_fn: Callable[[Path], ModuleInfo]) -> None:
+        """Switch the single-file parser used for change detection."""
+        self._parse_fn = parse_fn
 
     async def detect_changes(self, file_path: Path) -> ChangeSet:
         """
@@ -94,7 +110,7 @@ class ChangeDetector(LoggerMixin):
             return changes
 
         try:
-            new_module = self._parser.parse_file(file_path)
+            new_module = self._parse_fn(file_path)
         except Exception as e:
             self.log.error("parse_failed", path=str(file_path), error=str(e))
             return changes

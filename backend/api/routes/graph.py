@@ -6,6 +6,7 @@ Requires Python 3.11+.
 """
 
 import asyncio
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -17,8 +18,8 @@ from api.dependencies import require_neo4j_client
 from api.path_security import validate_parse_directory
 from graph_db.neo4j_client import Neo4jClient
 from merkle.change_detector import ChangeDetector, ChangeSet
-from parser.relationship_extractor import RelationshipExtractor
-from parser.tree_sitter_parser import TreeSitterParser
+from parser.models import ModuleInfo
+from parser.project_parser import ProjectParser
 from utils.config import get_settings
 from utils.logger import get_logger
 
@@ -26,10 +27,21 @@ router = APIRouter()
 logger = get_logger("api.graph")
 security = HTTPBearer(auto_error=False)
 
-# Shared state for parser and change detector (lazy-ish module init)
-_parser = TreeSitterParser()
+# Shared state for the change detector (lazy-ish module init).
+# The single-file parser used for incremental re-parses is injected per
+# project (see _canonical_parse_fn) so updated modules carry canonical IDs.
 _change_detector = ChangeDetector()
 _mutation_lock = asyncio.Lock()
+
+# Root of the project indexed in this process. Incremental updates link
+# against this root. Persisted across restarts in Phase 3.
+_project_root: Path | None = None
+
+
+def _canonical_parse_fn(root: Path) -> Callable[[Path], ModuleInfo]:
+    """Build a single-file parser producing canonical modules for ``root``."""
+    project_parser = ProjectParser(root)
+    return project_parser.parse_source
 
 
 class NodeResponse(BaseModel):
@@ -606,6 +618,10 @@ async def parse_codebase(
     """
     Parse a Python codebase and populate the graph.
 
+    Uses the canonical ProjectParser pipeline (the same engine as the CLI
+    and the deep parser), producing project-relative node IDs, package
+    nodes and import-resolved relationships.
+
     The response is returned after storage completes.
     Large codebases may take several seconds to parse.
     """
@@ -618,64 +634,42 @@ async def parse_codebase(
     if not codebase_path.is_dir():
         raise HTTPException(status_code=400, detail="Path must be a directory")
 
-    # Find all Python files
-    if request.recursive:
-        python_files = list(codebase_path.rglob("*.py"))
-    else:
-        python_files = list(codebase_path.glob("*.py"))
+    # Canonical pipeline: discovery, parsing, registration, linking.
+    project_parser = ProjectParser(codebase_path)
+    packages, modules, relationships = await asyncio.to_thread(
+        project_parser.parse_project
+    )
 
-    # Filter out ignored patterns
-    from utils.config import get_settings
-    settings = get_settings()
-    ignore_patterns = settings.parser.ignore_patterns
-
-    def should_ignore(path: Path) -> bool:
-        path_str = str(path)
-        for pattern in ignore_patterns:
-            if pattern in path_str:
-                return True
-        return False
-
-    python_files = [f for f in python_files if not should_ignore(f)]
-
-    if not python_files:
+    if not modules and not packages:
         return ParseResponse(
             status="completed",
             modules_parsed=0,
             errors=["No Python files found"],
         )
 
-    # Parse all files
-    modules = []
-    errors = []
-
-    for file_path in python_files:
-        try:
-            module = _parser.parse_file(file_path)
-            modules.append(module)
-        except Exception as e:
-            errors.append(f"{file_path}: {e}")
-
     if not modules:
         return ParseResponse(
             status="failed",
             modules_parsed=0,
-            errors=errors,
+            errors=project_parser.errors,
         )
-
-    # Extract relationships
-    relationships = RelationshipExtractor().extract_relationships(modules)
 
     # Store in Neo4j
     try:
         async with _mutation_lock:
+            await client.bulk_create_packages(packages)
             nodes_created = await client.bulk_create_nodes(modules)
             rels_created = await client.bulk_create_relationships(relationships)
+
+            global _project_root
+            _project_root = project_parser.root
+            _change_detector.set_parse_fn(_canonical_parse_fn(_project_root))
             await _change_detector.initialize_from_modules(modules)
 
         logger.info(
             "parse_completed",
             modules=len(modules),
+            packages=len(packages),
             nodes=nodes_created,
             relationships=rels_created,
         )
@@ -684,7 +678,7 @@ async def parse_codebase(
             status="completed",
             modules_parsed=len(modules),
             relationships_created=rels_created,
-            errors=errors,
+            errors=project_parser.errors,
         )
 
     except Exception as e:
@@ -700,7 +694,8 @@ async def update_changed_files(
     """
     Update the graph for changed files.
 
-    Performs incremental update using Merkle tree change detection.
+    Performs incremental update using Merkle tree change detection and
+    re-links relationships with the same canonical parser as full ingestion.
     Target latency: <1s for single file
     """
     logger.info("update_requested", file_count=len(request.paths))
@@ -708,19 +703,39 @@ async def update_changed_files(
     try:
         async with _mutation_lock:
             return await _apply_updates([Path(p) for p in request.paths], client)
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("update_failed", error=str(e))
         raise HTTPException(status_code=500, detail=str(e))
 
 
 async def _apply_updates(paths: list[Path], client: Neo4jClient) -> UpdateResponse:
+    global _project_root
+
+    if _project_root is None:
+        raise HTTPException(
+            status_code=400,
+            detail="No project indexed in this session; POST /graph/parse first",
+        )
+    root = _project_root
+
+    for path in paths:
+        try:
+            path.relative_to(root)
+        except ValueError:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Path outside the indexed project: {path}",
+            )
+
     # Stage changes separately so failed writes remain retryable.
     modules = {m.path: m for m in await _change_detector.get_all_modules()}
-    staged = ChangeDetector()
+    staged = ChangeDetector(parse_fn=_canonical_parse_fn(root))
     await staged.initialize_from_modules([modules[p] for p in paths if p in modules])
     changes = ChangeSet()
-    replacements = []
-    deleted = []
+    replacements: list[ModuleInfo] = []
+    deleted: list[Path] = []
     for path in paths:
         delta = await staged.detect_changes(path)
         if not delta.has_changes:
@@ -737,15 +752,25 @@ async def _apply_updates(paths: list[Path], client: Neo4jClient) -> UpdateRespon
     if not changes.has_changes:
         return UpdateResponse(status="no_changes", files_updated=0)
 
-    # Resolve both ends against the project, including callers in unchanged files.
-    relationships = RelationshipExtractor().extract_relationships(list(modules.values()))
-    affected = changes.affected_modules
+    # Canonical linking over the whole project state: unchanged modules come
+    # from the cache, changed modules were re-parsed with the canonical
+    # parser, so incremental updates and full parses agree by construction.
+    project_parser = ProjectParser(root)
+    packages, linked, relationships = await asyncio.to_thread(
+        project_parser.ingest, list(modules.values())
+    )
+
+    affected_ids = {
+        Path(p).relative_to(root).as_posix() for p in changes.affected_modules
+    }
     edges = [
         rel for rel in relationships
-        if rel.source_id.partition("::")[0] in affected
-        or rel.target_id.partition("::")[0] in affected
+        if rel.source_id.partition("::")[0] in affected_ids
+        or rel.target_id.partition("::")[0] in affected_ids
     ]
+
     async with client.graph_update():
+        await client.bulk_create_packages(packages)
         for path in deleted:
             await client.delete_module(str(path))
         for module in replacements:
@@ -760,7 +785,7 @@ async def _apply_updates(paths: list[Path], client: Neo4jClient) -> UpdateRespon
     await _change_detector.initialize_from_modules(replacements)
     return UpdateResponse(
         status="completed",
-        files_updated=len(affected),
+        files_updated=len(affected_ids),
         nodes_added=len(changes.added_nodes),
         nodes_modified=len(changes.modified_nodes),
         nodes_removed=len(changes.removed_nodes),
@@ -817,48 +842,24 @@ async def get_project_tree(
         raise HTTPException(status_code=404, detail="Path not found")
         
     try:
-        # We can reuse the existing _parser.
-        # Note: This does a fresh parse. For a persistent DB approach,
-        # we would query Neo4j, but fitting the Neo4j flat records back into
-        # a tree is complex. Since tree-sitter is fast, we parse on demand
-        # for the visualizer for now.
-        
-        # Discover files
-        if recursive:
-            files = list(codebase_path.rglob("*.py"))
-        else:
-            files = list(codebase_path.glob("*.py"))
-            
-        # Filter ignored
-        from utils.config import get_settings
-        settings = get_settings()
-        ignore_patterns = settings.parser.ignore_patterns
-        
-        files = [f for f in files if not any(p in str(f) for p in ignore_patterns)]
-        
-        if not files:
+        # Canonical in-memory parse: IDs match the persisted graph.
+        project_parser = ProjectParser(codebase_path)
+        packages, modules, _relationships = await asyncio.to_thread(
+            project_parser.parse_project
+        )
+
+        if not modules and not packages:
             return {"id": "root", "type": "root", "children": []}
-            
-        # Parse
-        modules = []
-        for f in files:
-            try:
-                modules.append(_parser.parse_file(f))
-            except Exception:
-                continue
-                
-        # Build Tree
+
         from parser.models import ParseResult
         from parser.tree_builder import TreeBuilder
-        
-        # We pass empty relationships list as we only need structure for the tree view
-        # Relationships are fetched on demand or we could add them to the tree
+
         result = ParseResult(modules=modules, relationships=[])
-        builder = TreeBuilder(result, str(codebase_path))
+        builder = TreeBuilder(result, str(codebase_path), packages=packages)
         tree = builder.build()
-        
+
         return tree
-        
+
     except Exception as e:
         logger.error("tree_generation_failed", error=str(e))
         raise HTTPException(status_code=500, detail=str(e))

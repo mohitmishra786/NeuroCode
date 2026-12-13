@@ -8,15 +8,39 @@ suitable for hierarchical graph visualization (e.g., React Flow).
 from pathlib import Path
 from typing import Any
 
-from parser.models import ClassInfo, FunctionInfo, ModuleInfo, ParseResult, VariableInfo
+from parser.models import (
+    ClassInfo,
+    FunctionInfo,
+    ModuleInfo,
+    PackageInfo,
+    ParseResult,
+    VariableInfo,
+)
 
 
 class TreeBuilder:
     """Builds a hierarchical tree from flat parse results."""
 
-    def __init__(self, parse_result: ParseResult, root_path: str):
+    def __init__(
+        self,
+        parse_result: ParseResult,
+        root_path: str,
+        packages: list[PackageInfo] | None = None,
+    ):
+        """
+        Initialize the tree builder.
+
+        Args:
+            parse_result: Flat parse output (modules).
+            root_path: Project root used to derive relative paths.
+            packages: Canonical packages discovered by ProjectParser. When
+                provided, package nodes use the canonical package IDs and
+                hierarchy; otherwise package nodes are synthesized from
+                module paths (legacy behavior).
+        """
         self.result = parse_result
         self.root_path = Path(root_path)
+        self.packages = packages
         self.tree: dict[str, Any] = {
             "id": "root",
             "type": "root",
@@ -28,10 +52,32 @@ class TreeBuilder:
 
     def build(self) -> dict[str, Any]:
         """Execute the tree building process."""
+        if self.packages is not None:
+            self._build_package_nodes(self.packages)
         for module in self.result.modules:
             self._process_module(module)
-        
+
         return self.tree
+
+    def _build_package_nodes(self, packages: list[PackageInfo]) -> None:
+        """Create canonical package nodes and attach them to their parents."""
+        for package in packages:
+            node = {
+                "id": package.id,
+                "type": "package",
+                "label": package.name,
+                "data": {
+                    "qualified_name": package.qualified_name,
+                    "docstring": package.docstring,
+                    "level": "package"
+                },
+                "children": []
+            }
+            self._package_map[package.id] = node
+            if package.parent_id and package.parent_id in self._package_map:
+                self._package_map[package.parent_id]["children"].append(node)
+            else:
+                self.tree["children"].append(node)
 
     def _get_package_path(self, module_path: Path) -> str:
         """Derive package dotted path from file path relative to root."""
@@ -80,10 +126,23 @@ class TreeBuilder:
 
         return self._package_map[package_path]
 
+    def _canonical_parent(self, module: ModuleInfo) -> dict[str, Any]:
+        """Find the canonical package node containing a module."""
+        try:
+            rel_dir = module.path.parent.relative_to(self.root_path).as_posix()
+        except ValueError:
+            rel_dir = ""
+        if rel_dir and rel_dir in self._package_map:
+            return self._package_map[rel_dir]
+        return self.tree
+
     def _process_module(self, module: ModuleInfo) -> None:
         """Convert a module and its contents into nodes."""
-        package_path = self._get_package_path(module.path)
-        parent_package = self._get_or_create_package(package_path)
+        if self.packages is not None:
+            parent_package = self._canonical_parent(module)
+        else:
+            package_path = self._get_package_path(module.path)
+            parent_package = self._get_or_create_package(package_path)
         
         module_node: dict[str, Any] = {
             "id": module.id,

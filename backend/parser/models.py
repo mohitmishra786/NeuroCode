@@ -232,6 +232,8 @@ class FunctionInfo:
     calls: list[str] = field(default_factory=list)
     # Detailed references with resolution info
     references: list[SymbolReference] = field(default_factory=list)
+    # Functions defined inside this function's body
+    nested_functions: list["FunctionInfo"] = field(default_factory=list)
     body_hash: str = ""  # Hash of function body for change detection
 
     @property

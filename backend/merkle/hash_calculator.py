@@ -201,6 +201,12 @@ class HashCalculator(LoggerMixin):
         var_hashes = sorted(self.hash_variable(var) for var in func.variables)
         components.extend(var_hashes)
 
+        # Add sorted nested function hashes
+        nested_hashes = sorted(
+            self.hash_function(nested) for nested in func.nested_functions
+        )
+        components.extend(nested_hashes)
+
         # Add body hash if available
         if func.body_hash:
             components.append(func.body_hash)

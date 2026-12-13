@@ -20,8 +20,7 @@ from typing import Callable, TypeVar
 # Add backend to path
 sys.path.insert(0, str(Path(__file__).parent.parent / "backend"))
 
-from parser.tree_sitter_parser import TreeSitterParser
-from parser.relationship_extractor import RelationshipExtractor
+from parser.project_parser import ProjectParser
 from merkle.hash_calculator import HashCalculator
 from graph_db.neo4j_client import Neo4jClient
 from utils.logger import configure_logging, get_logger
@@ -111,15 +110,14 @@ async def run_benchmarks(codebase_path: Path) -> None:
         print("No Python files found!")
         return
 
-    parser = TreeSitterParser()
+    project_parser = ProjectParser(codebase_path)
     hasher = HashCalculator()
-    extractor = RelationshipExtractor()
 
-    # Benchmark: Single file parsing
+    # Benchmark: Single file parsing (canonical pipeline)
     sample_file = python_files[0]
     _, stats = benchmark(
         f"Parse single file ({sample_file.name})",
-        lambda: parser.parse_file(sample_file),
+        lambda: project_parser.parse_source(sample_file),
     )
     print_stats(stats)
 
@@ -128,7 +126,7 @@ async def run_benchmarks(codebase_path: Path) -> None:
         modules = []
         for f in python_files[:100]:  # Limit for benchmark
             try:
-                modules.append(parser.parse_file(f))
+                modules.append(project_parser.parse_source(f))
             except Exception:
                 pass
         return modules
@@ -155,15 +153,19 @@ async def run_benchmarks(codebase_path: Path) -> None:
         )
         print_stats(stats)
 
-    # Benchmark: Relationship extraction
+    # Benchmark: Relationship extraction (canonical ProjectParser pipeline)
     if len(modules) >= 2:
+        def extract_canonical() -> tuple:
+            project_parser = ProjectParser(codebase_path)
+            return project_parser.ingest(modules)
+
         _, stats = benchmark(
-            "Extract relationships",
-            lambda: extractor.extract_relationships(modules),
+            "Extract relationships (canonical)",
+            extract_canonical,
             iterations=3,
         )
         print_stats(stats)
-        rels = extractor.extract_relationships(modules)
+        _, _, rels = extract_canonical()
         print(f"    Relationships: {len(rels)}")
 
     # Benchmark: Neo4j operations (if available)

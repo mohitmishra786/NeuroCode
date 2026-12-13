@@ -10,6 +10,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Canonical parser golden fixtures (`backend/tests/fixtures/canonical_pkg`)
+  with a hand-derived expected graph covering relative imports (levels 1-3),
+  aliases, re-exports, identical filenames, shadowing, constructors,
+  self/cls calls, nested classes/functions, static/class methods, circular
+  imports, wildcard imports, dynamic access and syntax-error files
+- 34 canonical-graph, streaming-equivalence and incremental-equivalence
+  tests (`tests/test_canonical_graph.py`, `tests/test_graph_updates.py`)
+- Unresolved call/import tracking with source locations; graph validation
+  (no dangling edge endpoints)
+
+### Changed
+
+- **Unified parsing:** CLI, REST API, deep parser, incremental indexing,
+  streaming parser and the tree endpoint now all use the canonical
+  `ProjectParser` pipeline; `TreeSitterParser` + `RelationshipExtractor`
+  are no longer used for graph ingestion
+- Node IDs are project-relative paths everywhere (previously the API path
+  used absolute filesystem paths); reindex existing databases
+- `__init__.py` modules are child modules of their package; imports of a
+  package name target the Package node
+- Nested classes/functions get full scope-path IDs and correct parents
+- Removed `--max-depth` / `--include-variables` from the CLI so CLI and API
+  results are identical by construction
+
+### Fixed
+
+- Bare-name calls no longer match same-named symbols in other modules
+- Wildcard imports no longer create speculative symbol edges; heuristic
+  `INSTANTIATES` edges removed from canonical output
+- Streaming parser preserves cross-chunk references (single shared symbol
+  table, one final link)
+- Package/module qualified-name collision for `__init__.py` packages
+
+### Removed
+
+- Heuristic INSTANTIATES edges from canonical ingestion (capitalization
+  heuristic could misattribute calls)
+
+### Added (pre-existing)
+
 - MIT `LICENSE`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`
 - GitHub Actions CI (backend pytest/ruff, frontend lint/type-check/test)
 - Dependabot config for npm, pip, and GitHub Actions

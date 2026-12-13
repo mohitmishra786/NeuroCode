@@ -17,6 +17,7 @@ from utils.config import get_settings
 @pytest.fixture
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     monkeypatch.setattr(graph, "_change_detector", ChangeDetector())
+    monkeypatch.setattr(graph, "_project_root", None)
     monkeypatch.setattr(get_settings().api, "allowed_parse_paths", [str(tmp_path)])
     db = MagicMock(spec=Neo4jClient)
     db.bulk_create_relationships.return_value = 1
@@ -44,23 +45,109 @@ async def test_mixed_update(tmp_path: Path, client: MagicMock) -> None:
     client.clear_module_contents.assert_awaited_once_with(str(change))
     updated = client.bulk_create_nodes.await_args.args[0]
     assert [m.path for m in updated] == [change]
-    assert updated[0].functions[0].id == f"{change}::renamed"
+    # Canonical project-relative IDs (Phase 1 unified parsing).
+    assert updated[0].functions[0].id == "b.py::renamed"
     assert await graph._change_detector.get_module(remove) is None
     assert (await graph.update_changed_files(request, client)).status == "no_changes"
+
+
+async def test_update_without_parse_is_rejected(
+    tmp_path: Path, client: MagicMock
+) -> None:
+    path = tmp_path.resolve() / "new.py"
+    path.write_text("def hello(): pass\n")
+    request = graph.UpdateRequest(paths=[str(path)])
+    with pytest.raises(HTTPException) as exc:
+        await graph.update_changed_files(request, client)
+    assert exc.value.status_code == 400
+
+
+async def test_update_outside_project_is_rejected(
+    tmp_path: Path, client: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inside = tmp_path.resolve() / "inside.py"
+    inside.write_text("def inside(): pass\n")
+    await graph.parse_codebase(
+        graph.ParseRequest(path=str(tmp_path)), BackgroundTasks(), client
+    )
+    # Widen the allowlist so path validation passes but the path still
+    # belongs to a different project than the indexed one.
+    monkeypatch.setattr(
+        get_settings().api,
+        "allowed_parse_paths",
+        [str(tmp_path), str(tmp_path.parent)],
+    )
+    outside = tmp_path.parent / "outside.py"
+    outside.write_text("def outside(): pass\n")
+    request = graph.UpdateRequest(paths=[str(outside)])
+    with pytest.raises(HTTPException) as exc:
+        await graph.update_changed_files(request, client)
+    assert exc.value.status_code == 400
 
 
 async def test_failed_update_retries(tmp_path: Path, client: MagicMock) -> None:
     path = tmp_path.resolve() / "new.py"
     path.write_text("def hello(): pass\n")
+    await graph.parse_codebase(
+        graph.ParseRequest(path=str(tmp_path)), BackgroundTasks(), client
+    )
+    # Change the file after ingestion so the update has real work to do.
+    path.write_text("def hello(): pass\n\n\ndef extra(): pass\n")
+    client.reset_mock()
     request = graph.UpdateRequest(paths=[str(path)])
     client.bulk_create_relationships.side_effect = RuntimeError("write failed")
     with pytest.raises(HTTPException) as exc:
         await graph.update_changed_files(request, client)
     assert exc.value.status_code == 500
-    assert await graph._change_detector.get_module(path) is None
+    # The failed write must not absorb the new content into the baseline.
+    cached = await graph._change_detector.get_module(path)
+    assert cached is not None
+    assert all(f.name != "extra" for f in cached.functions)
     client.bulk_create_relationships.side_effect = None
     assert (await graph.update_changed_files(request, client)).status == "completed"
     assert client.bulk_create_nodes.await_count == 2
+    updated = await graph._change_detector.get_module(path)
+    assert updated is not None and any(f.name == "extra" for f in updated.functions)
+
+
+async def test_incremental_matches_full_parse(
+    tmp_path: Path, client: MagicMock
+) -> None:
+    """Incremental linking must produce the same edges as full ingestion."""
+    from parser.project_parser import ProjectParser
+
+    first = tmp_path.resolve() / "first.py"
+    second = tmp_path.resolve() / "second.py"
+    first.write_text("from second import helper\n\n\ndef caller():\n    return helper()\n")
+    second.write_text("def helper(): pass\n")
+    await graph.parse_codebase(
+        graph.ParseRequest(path=str(tmp_path)), BackgroundTasks(), client
+    )
+
+    second.write_text("def helper(): pass\n\n\ndef extra():\n    return helper()\n")
+    request = graph.UpdateRequest(paths=[str(second)])
+    result = await graph.update_changed_files(request, client)
+    assert result.status == "completed"
+
+    edges = client.bulk_create_relationships.await_args.args[0]
+    edge_set = {
+        (r.relationship_type.value, r.source_id, r.target_id) for r in edges
+    }
+    assert ("calls", "first.py::caller", "second.py::helper") in edge_set
+    assert ("calls", "second.py::extra", "second.py::helper") in edge_set
+
+    # Full re-parse of the same state must agree with the incremental link.
+    full_parser = ProjectParser(tmp_path.resolve())
+    _, _, full_rels = full_parser.parse_project()
+    full_set = {
+        (r.relationship_type.value, r.source_id, r.target_id) for r in full_rels
+    }
+    affected = {"second.py"}
+    incremental_full_set = {
+        e for e in full_set
+        if e[1].partition("::")[0] in affected or e[2].partition("::")[0] in affected
+    }
+    assert edge_set == incremental_full_set
 
 
 async def test_clear_cache_after_storage(

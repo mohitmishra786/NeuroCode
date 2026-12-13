@@ -128,6 +128,16 @@ Get nodes that reference or are referenced by this node.
 ### POST /graph/parse
 Parse a codebase and populate the graph.
 
+Uses the canonical ProjectParser pipeline — the same engine, node IDs and
+relationships as the CLI scripts. Node IDs are project-relative POSIX paths
+(`pkg/module.py`, `pkg/module.py::Class`, `pkg/module.py::Class::method`),
+and Package nodes are created for directories with `__init__.py`.
+
+**Migration note:** graphs indexed by older versions used absolute
+filesystem paths as module IDs and contained no Package nodes. Re-run
+`POST /graph/parse` (or `DELETE /graph/clear` first) to reindex with
+canonical IDs.
+
 **Request Body:**
 ```json
 {
@@ -148,6 +158,11 @@ Parse a codebase and populate the graph.
 
 ### POST /graph/update
 Update graph for changed files.
+
+Re-parses the changed files with the canonical parser and re-links
+relationships over the whole indexed project, so incremental results match
+a full re-parse. Requires a project indexed in the same session
+(`POST /graph/parse`); paths must fall under the indexed project root.
 
 **Request Body:**
 ```json

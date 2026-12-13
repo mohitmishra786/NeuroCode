@@ -126,7 +126,92 @@ Blocked / Deferred (with justification).
 - **Verification:** all commands in the table above executed 2026-12-13 on
   macOS aarch64, Python 3.11.17 venv, Node 24, Neo4j not running (existing
   Neo4j tests are mock-based; confirmed by 1.84s suite runtime).
-- **Commit SHA:** (this milestone's docs commit recorded below)
+- **Commit SHA:** b3fea01 (docs: record Phase 0 baseline and architecture analysis)
 - **Next milestone:** Phase 1 — unify parsing engines (canonical pipeline =
   `ProjectParser` semantics for CLI, API, deep, streaming, incremental,
   tree).
+
+---
+
+## Phase 1 — P0 — Unify parsing engines
+
+- **Priority:** P0
+- **Status:** Verified
+- **Problem statement:** Two divergent parsing engines produced different
+  graphs from the same source: the deep parser (relative IDs, packages,
+  import-qualified resolution) versus the API/CLI path (absolute-path IDs,
+  no packages, global bare-name fallback, heuristic INSTANTIATES edges).
+  Measured on `examples/demo_pkg`: 10 CALLS / 20 IMPORTS / 1 INHERITS
+  (deep, all hand-verified correct) vs 1 CALLS / 0 IMPORTS / 1 heuristic
+  INSTANTIATES (API path).
+- **Implementation summary:**
+  - Established `ProjectParser` as the single canonical pipeline with
+    separated stages: file discovery → package discovery → pure source
+    parsing (`parse_source`) → symbol registration (`register_module`) →
+    linking (`link`) → validation (`validate_graph`).
+  - New public surface for the other engines: `ingest(modules)` links
+    pre-parsed canonical modules (incremental path),
+    `discover_files()`, and `parse_source`.
+  - Nested classes attach to their enclosing class with full scope-path
+    IDs (`file::Outer::Inner::method`); nested functions are extracted
+    (`file::Class::outer::inner`), contained by their parent function,
+    and resolvable from the enclosing scope.
+  - `__init__.py` modules are child modules of their package; the package
+    node owns the dotted name (no more qualified-name collision).
+  - Bare-name resolution is module-scoped only (no global matching);
+    wildcard imports emit the module edge only; unresolved calls/imports
+    are tracked with locations; CALLS targets restricted to
+    function/method/class kinds; output is deduped, sorted, validated.
+  - Rewired to canonical: `scripts/parse_codebase.py` (CLI),
+    `POST /graph/parse`, `POST /graph/update` (via
+    `ChangeDetector(parse_fn=...)` injection + `ProjectParser.ingest`),
+    `GET /graph/tree`, `scripts/benchmark.py`, streaming parser (one
+    shared ProjectParser; chunks parse in parallel, registration and
+    linking centralized — cross-chunk references preserved).
+  - `TreeSitterParser`/`RelationshipExtractor` retained as documented
+    low-level utilities; no longer used for ingestion.
+  - Removed `--max-depth`/`--include-variables` CLI flags so CLI and API
+    results are identical by construction (documented in CHANGELOG).
+- **Files changed:** `backend/parser/project_parser.py` (rewritten),
+  `backend/parser/models.py`, `backend/parser/streaming_parser.py`,
+  `backend/parser/tree_builder.py`, `backend/parser/relationship_extractor.py`
+  (docstring), `backend/graph_db/neo4j_client.py`,
+  `backend/merkle/hash_calculator.py`, `backend/merkle/change_detector.py`,
+  `backend/api/routes/graph.py`, `backend/pyproject.toml` (lint/type
+  excludes for fixture data), `scripts/parse_codebase.py`,
+  `scripts/parse_deep.py`, `scripts/benchmark.py`, docs (ARCHITECTURE, API,
+  CHANGELOG).
+- **Tests added:** `tests/test_canonical_graph.py` (31 golden +
+  equivalence tests), 5 new tests in `tests/test_graph_updates.py`
+  (incremental == full parse, update-requires-project, outside-project
+  rejection, failed-write retry with canonical baseline).
+- **Verification commands & results:**
+  - `pytest`: **122 passed** (88 baseline + 34 new)
+  - `ruff check .`: all checks passed
+  - `mypy .` (strict): no issues in 50 source files
+  - Frontend: 133 tests passed, build unaffected (no API shape changes;
+    IDs remain opaque strings to the UI)
+- **Parser accuracy result (corrected demo graph, all paths now emit
+  this):** 2 packages, 6 modules, 28 CONTAINS, 3 DEFINES, 20 IMPORTS,
+  10 CALLS, 1 INHERITS, 0 heuristic edges, 0 validation errors. Every
+  CALLS edge individually verified against the source; 11 distinct
+  unresolved call names correctly tracked (e.g. `app.create_guest`,
+  `super().__init__`, `text.lower`) with no speculative edges. Compared
+  to the pre-branch API path (1 CALLS/0 IMPORTS/1 INSTANTIATES) every
+  added edge is explained: constructor calls through imported names
+  (User, AdminUser, Application), imported function calls
+  (format_email, slugify), self-method calls (register), and module-edge
+  + symbol-edge IMPORTS pairs per from-import statement.
+- **Remaining limitations (documented):**
+  - Inherited `self.method` calls resolve only against the defining
+    class (not the MRO); `from pkg import module_name` links the module
+    IMPORTS edge to the package node.
+  - `POST /graph/update` requires the project to have been parsed in the
+    same process (no persisted baseline yet — Phase 3).
+  - Obsolete unchanged→changed CALLS edges are not pruned when a caller
+    stops calling a still-existing symbol (pre-existing limitation,
+    addressed with full edge replacement in Phase 3).
+  - Definitions inside compound statements (`if`/`for`) are not
+    extracted; their calls attribute to the enclosing function.
+- **Commit SHA:** recorded below after commit.
+- **Next milestone:** Phase 2 — stable project-scoped graph identities.

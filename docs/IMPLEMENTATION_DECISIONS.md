@@ -43,3 +43,55 @@ discarding them would destroy correct user work.
 
 **Rejected:** Committing the edits immediately without tests; reverting
 them to a pristine main state.
+
+## D-003 — Phase 1: Canonical ID and node-ownership rules
+
+**Decision:** Canonical node IDs are project-relative POSIX paths with
+`::` scope chains (`pkg/mod.py::Class::method`). The Package node owns the
+package's dotted name; `__init__.py` is a child module of its package, and
+imports of a package name target the Package node.
+
+**Rationale:** Two ingestion paths previously produced different
+identities for the same file (absolute vs relative). Making the package the
+owner of its dotted name removes the `qualified_to_id` collision and keeps
+`__init__.py` from becoming an import hub.
+
+**Rejected:** Keeping `__init__.py` as the import target (executes in
+Python, but makes the navigational package node unreachable from IMPORTS
+edges); escaping `::` inside ID components (no fixture path needs it; the
+existing `generate_node_id` escape remains available for future use).
+
+## D-004 — Phase 1: Resolution and non-speculation rules
+
+**Decision:** Bare names resolve closure → module → imports, never other
+modules' symbols. Wildcard imports bind nothing. Local definitions shadow
+imports (common def-after-import layout). CALLS targets must be
+function/method/class kinds. Unresolved calls and imports are tracked with
+locations; heuristic INSTANTIATES edges are removed from canonical output.
+
+**Rationale:** The spec forbids speculative relationships and global
+bare-name matching. The old `RelationshipExtractor` fallback could
+misattribute any same-named symbol; the capitalization heuristic for
+INSTANTIATES invented edges.
+
+**Rejected:** MRO-aware self-call resolution and `__all__`-aware wildcard
+resolution (deferred; not required for correctness of the fixture set and
+both need inheritance/type information that is easy to get wrong).
+
+## D-005 — Phase 1: Incremental updates link through the canonical engine
+
+**Decision:** `ChangeDetector` accepts an injected single-file parse
+function; `POST /graph/parse` binds it to the canonical parser for the
+indexed root. `POST /graph/update` re-parses changed files canonically and
+links the full module set (cached unchanged + re-parsed changed) through
+`ProjectParser.ingest`, filtering edges that touch affected modules.
+
+**Rationale:** Incremental and full ingestion now share one engine and one
+ID scheme, so their results agree by construction — verified by
+`test_incremental_matches_full_parse`. The same `ingest` path is the
+restart/recovery hook for Phase 3 persistence.
+
+**Rejected:** Keeping the per-file `RelationshipExtractor` for updates
+(would preserve the divergence this phase removes). Deriving the project
+root from cached paths (ambiguous with multiple projects; the explicit
+session root is honest about the Phase 3 persistence gap).
