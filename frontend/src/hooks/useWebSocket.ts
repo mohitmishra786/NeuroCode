@@ -32,6 +32,11 @@ interface WebSocketMessage {
             node_id: string;
         }>;
     };
+    // graph_updated payload fields
+    affected_modules?: string[];
+    revision?: number;
+    // connected payload fields
+    projects?: Array<{ id: string; name?: string; revision?: number }>;
 }
 
 export function useWebSocket(options: UseWebSocketOptions = {}) {
@@ -53,8 +58,9 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
         error: null,
     });
 
-    const loadRootNodes = useTreeStore((s) => s.loadRootNodes);
-    const reset = useTreeStore((s) => s.reset);
+    const applyGraphUpdate = useTreeStore((s) => s.applyGraphUpdate);
+    const refreshAfterReconnect = useTreeStore((s) => s.refreshAfterReconnect);
+    const graphRevisionRef = useRef<number | null>(null);
 
     const connect = useCallback(() => {
         connectionAttemptRef.current += 1;
@@ -85,21 +91,50 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
                     setState((prev) => ({ ...prev, lastMessage: data }));
 
                     switch (data.type) {
-                        case 'graph_updated':
-                        case 'file_changed':
+                        case 'graph_updated': {
+                            // Targeted refresh: keep selection, viewport and
+                            // expanded branches; only affected modules reload.
                             console.log('[WebSocket] Graph update received:', data);
-                            reset();
-                            loadRootNodes();
+                            const affected = data.affected_modules ?? [];
+                            const revision = data.revision ?? 0;
+                            graphRevisionRef.current = revision;
+                            applyGraphUpdate(affected, revision);
                             break;
-                        
+                        }
+
+                        case 'file_changed':
+                            // Superseded by graph_updated after commit; kept
+                            // for backward compatibility with older servers.
+                            break;
+
+                        case 'connected': {
+                            // Missed-event recovery: compare the server's
+                            // revisions with the last one we handled.
+                            const projects = data.projects ?? [];
+                            const latest = projects.reduce(
+                                (max, p) => Math.max(max, p.revision ?? 0),
+                                0,
+                            );
+                            if (graphRevisionRef.current === null) {
+                                // First contact in this session: baseline.
+                                if (projects.length > 0) {
+                                    graphRevisionRef.current = latest;
+                                    useTreeStore.setState({ graphRevision: latest });
+                                }
+                            } else if (latest > graphRevisionRef.current) {
+                                console.log(
+                                    `[WebSocket] Missed updates detected (revision ${graphRevisionRef.current} -> ${latest}); recovering`,
+                                );
+                                graphRevisionRef.current = latest;
+                                refreshAfterReconnect(latest);
+                            }
+                            break;
+                        }
+
                         case 'node_updated':
                             console.log('[WebSocket] Node update:', data.data?.node_id);
                             break;
-                        
-                        case 'connected':
-                            console.log('[WebSocket] Server acknowledged connection');
-                            break;
-                        
+
                         default:
                             console.log('[WebSocket] Unknown message type:', data.type);
                     }
@@ -139,7 +174,7 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
                 error: error instanceof Error ? error.message : 'Connection failed',
             }));
         }
-    }, [url, onMessage, reconnectInterval, maxReconnectAttempts, loadRootNodes, reset]);
+    }, [url, onMessage, reconnectInterval, maxReconnectAttempts, applyGraphUpdate, refreshAfterReconnect]);
 
     const disconnect = useCallback(() => {
         if (reconnectTimeoutRef.current) {

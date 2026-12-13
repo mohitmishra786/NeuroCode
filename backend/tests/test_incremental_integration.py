@@ -117,6 +117,9 @@ async def client(
 ) -> AsyncIterator[Neo4jClient]:
     settings = get_settings()
     monkeypatch.setattr(settings.api, "allowed_parse_paths", [str(tmp_path)])
+    # Watchers are exercised by the dedicated watcher test; disable them
+    # for the other integration tests to keep them deterministic.
+    monkeypatch.setattr(settings.watcher, "enabled", False)
     settings.neo4j.uri = neo4j_uri
     settings.neo4j.user = "neo4j"
     settings.neo4j.password = PASSWORD
@@ -126,7 +129,10 @@ async def client(
     await db.initialize_schema()
     yield db
     await db.close()
-    # Reset the route module state between tests (fresh "process").
+    # Stop any watchers this test started and reset route state.
+    from watcher.service import get_watch_service
+
+    get_watch_service().stop_all()
     graph._project_root = None
     graph._project_key = None
 
@@ -316,6 +322,66 @@ class TestIncrementalLifecycle:
             graph.UpdateRequest(paths=[str(root / "gamma.py")]), client
         )
         assert sorted(parsed) == ["alpha.py", "gamma.py"]  # beta.py untouched
+
+
+class TestWatcherIntegration:
+    async def test_file_changes_flow_through_watcher(
+        self,
+        client: Neo4jClient,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """End-to-end: real file events -> watcher -> incremental update."""
+        import asyncio
+
+        from watcher.service import get_watch_service
+
+        monkeypatch.setattr(get_settings().watcher, "enabled", True)
+        get_watch_service().bind_event_loop(asyncio.get_running_loop())
+        # The watcher resolves its client through the app dependency state.
+        from api.dependencies import set_neo4j_client
+
+        set_neo4j_client(client)
+
+        root = tmp_path / "repo"
+        _make_fixture_project(root)
+        await graph.parse_codebase(
+            graph.ParseRequest(path=str(root), project="watched"),
+            BackgroundTasks(),
+            client,
+        )
+        service = get_watch_service()
+        assert service.is_watching(root)
+        watcher = service._watchers[str(root.resolve())]
+
+        # Modify a file; the OS event lands in the debouncer.
+        (root / "gamma.py").write_text(
+            "def helper() -> str:\n    return 'w'\n\n\ndef watch_fn() -> int:\n    return 9\n"
+        )
+        # Editor-style duplicate events collapse to one path entry.
+        from watchdog.events import FileModifiedEvent
+
+        watcher._handler.on_modified(FileModifiedEvent(str(root / "gamma.py")))
+        assert watcher.pending_count == 1
+
+        # Flush instead of waiting out the debounce delay.
+        watcher.flush()
+
+        # The debounced callback runs on the event loop; give it a turn.
+        for _ in range(50):
+            await asyncio.sleep(0.05)
+            nodes, _edges = await _snapshot(client)
+            if any(n[0] == "watched::gamma.py::watch_fn" for n in nodes):
+                break
+        assert any(n[0] == "watched::gamma.py::watch_fn" for n in nodes)
+        revision = await client.execute_query(
+            "MATCH (p:Project {id: 'watched'}) RETURN coalesce(p.revision, 0) as r"
+        )
+        assert revision[0]["r"] >= 2  # parse=1, watcher update>=+1
+
+        service.stop_all()
+        assert not service.is_watching(root)
+        set_neo4j_client(None)
 
 
 class TestDatabaseLevelInvariants:

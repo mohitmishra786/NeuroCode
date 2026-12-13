@@ -5,6 +5,7 @@ FastAPI application with CORS, error handling, rate limiting, and lifecycle mana
 Requires Python 3.11+.
 """
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -56,10 +57,22 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await neo4j_client.close()
         set_neo4j_client(None)
 
+    # Resume file watchers for every indexed project. Watching is the
+    # live-update path: debounced events flow into the incremental update
+    # pipeline and broadcast the committed revision over WebSocket.
+    from watcher.service import get_watch_service
+
+    watch_service = get_watch_service()
+    watch_service.bind_event_loop(asyncio.get_running_loop())
+    active_client = get_neo4j_client()
+    if active_client is not None:
+        await watch_service.start_all_indexed(active_client)
+
     yield
 
-    # Cleanup - close all Neo4j clients to prevent leaks
+    # Cleanup - stop watchers, close all Neo4j clients to prevent leaks
     logger.info("shutting_down_application")
+    watch_service.stop_all()
     await Neo4jClient.close_all()
 
 

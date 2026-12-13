@@ -359,5 +359,76 @@ Blocked / Deferred (with justification).
     indexed under the current version; older databases without symbol
     hashes report file-level effects until reindexed
   - The watcher is not yet wired to this flow (Phase 4)
-- **Commit SHA:** recorded after commit.
+- **Commit SHA:** 0dac3ff (`feat(indexing): persist incremental graph
+  revisions`).
 - **Next milestone:** Phase 4 — complete live file watching.
+
+---
+
+## Phase 4 — P0 — Complete live file watching
+
+- **Priority:** P0
+- **Status:** Verified
+- **Problem statement:** The watcher, debouncer and WebSocket broadcast
+  helpers existed but were never wired to the application: watchers were
+  never started, `broadcast_graph_update` had no caller, broadcasts
+  carried no revision, and the frontend hard-reset the entire graph
+  (`reset()` + `loadRootNodes()`) on every file change, losing selection,
+  viewport, expansions and search. `DirMovedEvent` was ignored.
+- **Implementation summary:**
+  - New `watcher/service.py`: `WatchService` starts/stops per-project
+    watchers (`ensure_watching` after ingestion, `start_all_indexed` at
+    startup, `stop_all` at shutdown), routes debounced batches through
+    `graph.apply_file_changes` (the same incremental pipeline as
+    `POST /graph/update`), and broadcasts `graph_updated` **only after the
+    transaction commits**, with the revision and affected canonical module
+    IDs.
+  - `api/main.py` lifespan binds the event loop, resumes watchers for all
+    indexed projects at startup, and stops them at shutdown.
+  - `PythonFileHandler.on_moved` handles `DirMovedEvent` by expanding the
+    move into per-file (deleted, created) pairs.
+  - WebSocket `connected` handshake now carries each project's current
+    revision for missed-event recovery; `graph_updated` carries revision +
+    affected modules.
+  - Frontend: `treeStore.applyGraphUpdate(affected, revision)` performs
+    targeted IndexedDB invalidation and branch re-expansion while
+    preserving selection, viewport, zoom, search and breadcrumbs;
+    `refreshAfterReconnect(revision)` recovers missed events the same
+    way (clear caches, re-expand previous branches, restore selection if
+    alive). `useWebSocket` consumes the new payloads and no longer resets.
+  - Cache service gained `deleteChildren(id)` / `deleteNode(id)` for
+    targeted invalidation.
+- **Files changed:** `backend/watcher/service.py` (new),
+  `backend/watcher/file_watcher.py`, `backend/api/main.py`,
+  `backend/api/routes/graph.py` (public `apply_file_changes`, affected
+  module details), `backend/api/routes/websocket.py`,
+  `backend/graph_db/neo4j_client.py` (revision in project listing),
+  `frontend/src/stores/treeStore.ts`,
+  `frontend/src/hooks/useWebSocket.ts`, `frontend/src/services/cache.ts`,
+  docs (ARCHITECTURE, API, CHANGELOG).
+- **Tests added:** integration
+  `test_file_changes_flow_through_watcher` (real filesystem event →
+  debouncer → incremental update → revision bump; duplicate event
+  collapse asserted) plus 4 frontend tests
+  (`treeStore.graphUpdate.test.ts`: re-expand + selection preserved,
+  selection dropped when node disappears, unrelated branches untouched,
+  reconnect recovery).
+- **Verification commands & results:**
+  - Backend: **147 passed** (7 against disposable Neo4j), ruff clean,
+    strict mypy clean (54 files)
+  - Frontend: **137 passed**, lint clean, type-check clean
+  - **Live verification** (`scripts/verify_phase4_live.py`, real uvicorn
+    + Dockerized Neo4j + WebSocket client, throwaway copy of
+    `examples/demo_pkg`): modify → broadcast revision 2 with affected
+    module; add file → revision 3; delete file → revision 4; rename →
+    revision 5 with both old and new module IDs (delete+create, no
+    duplicates); **server restart → watchers resumed from the database →
+    post-restart modification → revision 6**. All checks passed.
+- **Remaining limitations:**
+  - Browser-level state preservation is verified through store/hook unit
+    tests; full browser automation runs in Phase 13.
+  - The reconnect revision comparison is per-process (single
+    `graphRevision`); a multi-project selector arrives with the Phase 12
+    UI work.
+- **Commit SHA:** recorded after commit.
+- **Next milestone:** Phase 5 — change impact analysis.

@@ -131,13 +131,19 @@ Relationships between nodes are shown as directed edges:
 7. Results cached in IndexedDB
 
 ### File Change (Real-time Updates)
-1. File watcher detects change
-2. Debouncer accumulates changes (500ms)
-3. ProjectParser re-parses changed files
-4. Merkle tree identifies modified nodes
-5. Neo4j updated with delta changes
-6. WebSocket broadcasts update to clients
-7. Frontend clears cache and reloads affected nodes
+1. File watcher (resumed for every indexed project at startup, started on
+   new ingestion) detects a change
+2. Debouncer accumulates events (500ms default) with per-path deduplication
+3. The debounced batch flows through the same incremental pipeline as
+   `POST /graph/update` (persisted baseline, importer closure, one
+   transaction including the revision bump)
+4. Only after the commit succeeds, a `graph_updated` message is
+   broadcast over WebSocket with the revision and affected module IDs
+5. The frontend drops IndexedDB entries for the affected modules,
+   re-expands only those branches, and preserves selection, viewport,
+   zoom, search and breadcrumbs; no full graph reset occurs
+6. On reconnect, the server reports current project revisions; a client
+   that missed updates refreshes while preserving the same view state
 
 ---
 

@@ -12,6 +12,7 @@ from typing import Any
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
+from api.dependencies import get_neo4j_client
 from utils.logger import get_logger
 
 router = APIRouter()
@@ -178,6 +179,7 @@ class GraphUpdateEvent(BaseModel):
     modified_count: int = 0
     removed_count: int = 0
     affected_modules: list[str] = []
+    revision: int = 0
 
 
 class HeartbeatEvent(BaseModel):
@@ -194,15 +196,32 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
     Clients receive:
     - File change notifications
-    - Graph update notifications
+    - Graph update notifications (with revision and affected modules)
+    - The current project revisions on connect (missed-event recovery)
     - Heartbeat messages (every 30s)
     """
     await manager.connect(websocket)
 
-    # Send initial connection confirmation
+    # Send initial connection confirmation with current revisions so
+    # reconnecting clients can detect missed updates.
+    projects: list[dict[str, Any]] = []
+    client = get_neo4j_client()
+    if client is not None:
+        try:
+            projects = await client.list_projects()
+        except Exception as e:
+            logger.warning("revision_snapshot_failed", error=str(e))
     await manager.send_to(websocket, {
         "type": "connected",
         "message": "Connected to NeuroCode WebSocket",
+        "projects": [
+            {
+                "id": p["id"],
+                "name": p.get("name"),
+                "revision": p.get("revision", 0),
+            }
+            for p in projects
+        ],
     })
 
     try:
@@ -297,17 +316,19 @@ async def broadcast_graph_update(
     modified: int = 0,
     removed: int = 0,
     affected_modules: list[str] | None = None,
+    revision: int = 0,
 ) -> None:
     """
     Broadcast a graph update event to all clients.
 
-    Called after the graph has been updated.
+    Called after the graph has been updated and the revision committed.
 
     Args:
         added: Number of nodes added
         modified: Number of nodes modified
         removed: Number of nodes removed
-        affected_modules: List of affected module paths
+        affected_modules: Canonical IDs of the affected modules
+        revision: The committed graph revision
     """
     await manager.broadcast({
         "type": "graph_updated",
@@ -315,4 +336,5 @@ async def broadcast_graph_update(
         "modified_count": modified,
         "removed_count": removed,
         "affected_modules": affected_modules or [],
+        "revision": revision,
     })

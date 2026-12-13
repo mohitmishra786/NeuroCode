@@ -150,3 +150,24 @@ guarantees a failed update never publishes a revision.
 
 **Rejected:** Resetting revision on full parse (breaks monotonicity for
 connected clients); UUID revisions (no ordering).
+
+## D-009 — Phase 4: Watchers broadcast only after commit, clients compare revisions
+
+**Decision:** The watch service runs debounced events through the same
+incremental pipeline as `POST /graph/update` and broadcasts
+`graph_updated` (revision + affected canonical module IDs) only after the
+transaction commits. The WebSocket handshake reports current project
+revisions; clients that see a higher server revision after reconnecting
+perform a state-preserving refresh instead of trusting event streams.
+
+**Rationale:** Broadcasting before commit would announce graphs that a
+failed transaction never wrote; revision comparison gives reconnecting
+(or briefly offline) clients a sound catch-up signal without replay logs.
+Routing watcher events through the identical update path means there is
+exactly one code path that mutates the graph.
+
+**Rejected:** A client-side event replay queue (state complexity for no
+extra correctness over revision comparison); starting watchers from an
+on-disk config file (the database already records every indexed project);
+resetting the client graph on update (destroys the exploration state the
+product exists to preserve).

@@ -36,6 +36,8 @@ vi.mock('@/services/cache', () => ({
         getChildren: vi.fn().mockResolvedValue(null),
         setChildren: vi.fn().mockResolvedValue(undefined),
         setNodes: vi.fn().mockResolvedValue(undefined),
+        deleteChildren: vi.fn().mockResolvedValue(undefined),
+        deleteNode: vi.fn().mockResolvedValue(undefined),
         clear: vi.fn().mockResolvedValue(undefined),
     },
 }));

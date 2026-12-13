@@ -501,6 +501,7 @@ class Neo4jClient(LoggerMixin):
                proj.root_path as root_path,
                proj.remote_url as remote_url,
                proj.index_version as index_version,
+               coalesce(proj.revision, 0) as revision,
                toString(proj.last_indexed) as last_indexed,
                count(root) as root_count
         ORDER BY proj.name

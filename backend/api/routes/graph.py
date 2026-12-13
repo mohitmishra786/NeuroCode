@@ -738,6 +738,12 @@ async def parse_codebase(
             _project_root = project_parser.root
             _project_key = project_parser.project_key
 
+            # Watch the indexed project for live changes (no-op when the
+            # watcher is disabled via settings).
+            from watcher.service import get_watch_service
+
+            await get_watch_service().ensure_watching(project_parser.root)
+
         logger.info(
             "parse_completed",
             modules=len(modules),
@@ -767,15 +773,18 @@ async def update_changed_files(
     """
     Update the graph for changed files.
 
-    Performs incremental update using Merkle tree change detection and
-    re-links relationships with the same canonical parser as full ingestion.
+    Performs incremental update using the persisted baseline and re-links
+    relationships with the same canonical parser as full ingestion.
     Target latency: <1s for single file
     """
     logger.info("update_requested", file_count=len(request.paths))
 
     try:
         async with _mutation_lock:
-            return await _apply_updates([Path(p) for p in request.paths], client)
+            response, _affected = await _apply_updates(
+                [Path(p) for p in request.paths], client
+            )
+        return response
     except HTTPException:
         raise
     except Exception as e:
@@ -783,8 +792,27 @@ async def update_changed_files(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-async def _apply_updates(paths: list[Path], client: Neo4jClient) -> UpdateResponse:
-    """Incremental graph update backed by the persisted indexing baseline."""
+async def apply_file_changes(
+    paths: list[Path], client: Neo4jClient
+) -> tuple[UpdateResponse, list[str]]:
+    """
+    Apply file changes through the incremental pipeline (watcher entry).
+
+    Returns:
+        Tuple of (update response, affected canonical module IDs)
+    """
+    async with _mutation_lock:
+        return await _apply_updates(sorted(set(paths)), client)
+
+
+async def _apply_updates(
+    paths: list[Path], client: Neo4jClient
+) -> tuple[UpdateResponse, list[str]]:
+    """Incremental graph update backed by the persisted indexing baseline.
+
+    Returns:
+        Tuple of (update response, affected canonical module IDs)
+    """
     root, project_key = await _resolve_project(paths, client)
     project_parser = ProjectParser(root, project_key=project_key)
 
@@ -851,7 +879,7 @@ async def _apply_updates(paths: list[Path], client: Neo4jClient) -> UpdateRespon
         changed_rels.add(rel)
 
     if not changed_rels:
-        return UpdateResponse(status="no_changes", files_updated=0)
+        return UpdateResponse(status="no_changes", files_updated=0), []
 
     # 3. Importer closure: re-link only the changed files and the modules
     #    that import them (all three import forms), not the whole project.
@@ -918,13 +946,16 @@ async def _apply_updates(paths: list[Path], client: Neo4jClient) -> UpdateRespon
         edges=len(edges),
     )
 
-    return UpdateResponse(
-        status="completed",
-        files_updated=len(changed_rels),
-        nodes_added=len(changes.added_nodes),
-        nodes_modified=len(changes.modified_nodes),
-        nodes_removed=len(changes.removed_nodes),
-        revision=revision,
+    return (
+        UpdateResponse(
+            status="completed",
+            files_updated=len(changed_rels),
+            nodes_added=len(changes.added_nodes),
+            nodes_modified=len(changes.modified_nodes),
+            nodes_removed=len(changes.removed_nodes),
+            revision=revision,
+        ),
+        sorted(changed_module_ids),
     )
 
 

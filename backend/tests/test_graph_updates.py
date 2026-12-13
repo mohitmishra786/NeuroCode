@@ -177,6 +177,8 @@ def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeGraphStore:
     monkeypatch.setattr(graph, "_project_root", None)
     monkeypatch.setattr(graph, "_project_key", None)
     monkeypatch.setattr(get_settings().api, "allowed_parse_paths", [str(tmp_path)])
+    # Unit tests must not spawn real filesystem observers.
+    monkeypatch.setattr(get_settings().watcher, "enabled", False)
     return FakeGraphStore()
 
 

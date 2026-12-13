@@ -144,6 +144,8 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     monkeypatch.setattr(graph, "_project_root", None)
     monkeypatch.setattr(graph, "_project_key", None)
     monkeypatch.setattr(get_settings().api, "allowed_parse_paths", [str(tmp_path)])
+    # Unit tests must not spawn real filesystem observers.
+    monkeypatch.setattr(get_settings().watcher, "enabled", False)
     db = MagicMock(spec=Neo4jClient)
     db.bulk_create_relationships.return_value = 1
     db.get_root_nodes.return_value = []

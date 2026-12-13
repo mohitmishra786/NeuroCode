@@ -10,6 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Live file watching: watchers resume for every indexed project at
+  startup and start on new ingestion; debounced events flow through the
+  incremental pipeline and broadcast `graph_updated` with the committed
+  revision and affected modules. Directory moves are expanded to their
+  files; editor atomic saves and duplicate events collapse. The frontend
+  applies targeted updates (affected branches re-expand; selection,
+  viewport, zoom, search and breadcrumbs preserved) and recovers missed
+  events via revision comparison on reconnect instead of resetting the
+  graph
 - Persistent incremental indexing: the baseline (project identity, file
   content hashes, symbol hashes, dependencies, revision, index version)
   lives in Neo4j, so updates work after restarts and CLI/API ingestion

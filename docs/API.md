@@ -253,6 +253,10 @@ Real-time updates connection.
 
 **Server Messages:**
 ```json
-{"type": "file_changed", "path": "/path/to/file.py", "change_type": "modified"}
-{"type": "graph_updated", "added_count": 1, "modified_count": 0, "removed_count": 0}
+{"type": "connected", "projects": [{"id": "github.com/owner/repo", "name": "repo", "revision": 6}]}
+{"type": "graph_updated", "added_count": 1, "modified_count": 0, "removed_count": 0, "affected_modules": ["repo::pkg/mod.py"], "revision": 7}
 ```
+
+Reconnecting clients compare the reported revisions with the last revision
+they handled; a higher server revision means missed events, and the client
+refreshes while preserving its view state.

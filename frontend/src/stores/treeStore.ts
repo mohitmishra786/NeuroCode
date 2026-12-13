@@ -124,6 +124,25 @@ interface TreeState {
     readonly isOnline: boolean;
 
     /**
+     * Last graph revision seen from the backend (null before first contact).
+     */
+    readonly graphRevision: number | null;
+
+    /**
+     * Apply an incremental graph update without resetting the view.
+     * @param affectedIds - Canonical module IDs touched by the update
+     * @param revision - Committed graph revision
+     */
+    readonly applyGraphUpdate: (affectedIds: readonly string[], revision: number) => Promise<void>;
+
+    /**
+     * Recover after a reconnect with missed events: invalidate all caches
+     * and re-expand current branches while preserving selection and layout.
+     * @param revision - Latest committed graph revision
+     */
+    readonly refreshAfterReconnect: (revision: number) => Promise<void>;
+
+    /**
      * Current search query text.
      */
     readonly searchQuery: string;
@@ -311,6 +330,161 @@ export const useTreeStore = create<TreeState>()(
             searchQuery: '',
             searchResults: [],
             isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+            graphRevision: null,
+
+    applyGraphUpdate: async (affectedIds: readonly string[], revision: number) => {
+        const { nodeCache, nodes, edges, expandedIds, selectedNodeId } = get();
+        set({ graphRevision: revision });
+
+        if (affectedIds.length === 0) return;
+        const affected = new Set(affectedIds);
+
+        // 1. Invalidate cached children of the affected modules and their
+        //    symbol subtrees (targeted invalidation; the module nodes
+        //    themselves stay rendered).
+        const symbolIds = new Set<string>();
+        for (const id of affected) {
+            for (const key of nodeCache.keys()) {
+                if (key.startsWith(id + '::')) symbolIds.add(key);
+            }
+        }
+        for (const id of affected) {
+            await cache.deleteChildren(id).catch(console.error);
+        }
+        for (const id of symbolIds) {
+            await cache.deleteNode(id).catch(console.error);
+        }
+        // The root listing may have gained or lost modules.
+        await cache.deleteChildren('__root__').catch(console.error);
+
+        const parentMap = buildParentMap(nodeCache);
+        const newNodeCache = new Map(nodeCache);
+        // Descendants of affected modules currently rendered.
+        const removedDescendants = new Set<string>();
+        for (const id of affected) {
+            for (const childId of findDescendants(id, parentMap)) {
+                removedDescendants.add(childId);
+            }
+        }
+        symbolIds.forEach(id => newNodeCache.delete(id));
+        removedDescendants.forEach(id => newNodeCache.delete(id));
+
+        // 2. Remove the affected subtrees from the rendered graph.
+        const isVisible = (id: string) =>
+            symbolIds.has(id) || removedDescendants.has(id);
+        const newNodes = nodes.filter(n => !isVisible(n.id));
+        const newEdges = edges.filter(
+            e => !isVisible(e.source) && !isVisible(e.target),
+        );
+
+        const newExpandedIds = new Set(expandedIds);
+        const toReExpand: string[] = [];
+        for (const id of affected) {
+            if (newExpandedIds.delete(id)) toReExpand.push(id);
+        }
+        removedDescendants.forEach(id => newExpandedIds.delete(id));
+
+        set({
+            nodeCache: newNodeCache,
+            nodes: newNodes,
+            edges: newEdges,
+            expandedIds: newExpandedIds,
+        });
+
+        // 3. Re-expand the affected branches with fresh data.
+        for (const id of toReExpand) {
+            await get().expandNode(id);
+        }
+
+        // 4. Prune root-level modules that no longer exist server-side
+        //    (deleted files), preserving the layout of everything else.
+        try {
+            const rootNodes = await api.getRootNodes();
+            await cache.setChildren('__root__', rootNodes);
+            const rootIds = new Set(rootNodes.map(r => r.id));
+            const current = get();
+            const keptRoots = current.nodes.filter(
+                n => current.nodeCache.get(n.id)?.depth !== 0 || rootIds.has(n.id),
+            );
+            if (keptRoots.length !== current.nodes.length) {
+                set({ nodes: keptRoots });
+            }
+        } catch {
+            // Root refresh is best-effort; the next full reload recovers.
+        }
+
+        // 5. Selection survives if the node still exists.
+        if (selectedNodeId !== null) {
+            if (!get().nodeCache.has(selectedNodeId)) {
+                set({ selectedNodeId: null, breadcrumbPath: [] });
+            } else {
+                get().selectNode(selectedNodeId);
+            }
+        }
+    },
+
+    refreshAfterReconnect: async (revision: number) => {
+        const { expandedIds, selectedNodeId, nodes } = get();
+        set({ graphRevision: revision });
+
+        // Conservative recovery for missed events: invalidate everything.
+        await cache.clear().catch(console.error);
+
+        const previousExpanded = Array.from(expandedIds);
+        set({ expandedIds: new Set() });
+
+        // Reload root data while preserving existing positions.
+        try {
+            const rootNodes = await api.getRootNodes();
+            await cache.setChildren('__root__', rootNodes);
+            await cache.setNodes(rootNodes);
+            const { nodeCache } = get();
+            const newNodeCache = new Map(nodeCache);
+            const positions = new Map(nodes.map(n => [n.id, n.position] as const));
+            rootNodes.forEach((root) => {
+                const existing = newNodeCache.get(root.id);
+                newNodeCache.set(root.id, {
+                    ...root,
+                    depth: 0,
+                    x: positions.get(root.id)?.x ?? existing?.x ?? 0,
+                    y: positions.get(root.id)?.y ?? existing?.y ?? 0,
+                });
+            });
+            // Drop root entries that no longer exist on the server.
+            const rootIds = new Set(rootNodes.map(r => r.id));
+            for (const [id, node] of newNodeCache) {
+                if (node.depth === 0 && !rootIds.has(id)) newNodeCache.delete(id);
+            }
+            set({
+                nodeCache: newNodeCache,
+                nodes: Array.from(newNodeCache.values())
+                    .filter(n => n.depth === 0)
+                    .map(n => toReactFlowNode(
+                        n,
+                        get().expandedIds.has(n.id),
+                        n.id === selectedNodeId,
+                    )),
+                edges: [],
+            });
+        } catch (error) {
+            set({ error: error instanceof Error ? error.message : 'Reconnect refresh failed' });
+            return;
+        }
+
+        // Re-expand previous branches (parents before children).
+        for (const id of previousExpanded) {
+            await get().expandNode(id);
+        }
+
+        // Restore selection if it survived.
+        if (selectedNodeId !== null) {
+            if (get().nodeCache.has(selectedNodeId)) {
+                get().selectNode(selectedNodeId);
+            } else {
+                set({ selectedNodeId: null, breadcrumbPath: [] });
+            }
+        }
+    },
 
     loadRootNodes: async () => {
         // Check online status before making network requests
@@ -757,6 +931,7 @@ export const useTreeStore = create<TreeState>()(
             error: null,
             searchQuery: '',
             searchResults: [],
+            graphRevision: null,
             isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
         });
     },
