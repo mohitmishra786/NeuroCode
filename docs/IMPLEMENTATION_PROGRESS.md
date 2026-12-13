@@ -433,3 +433,68 @@ Blocked / Deferred (with justification).
 - **Commit SHA:** 31129cb (`feat(watcher): synchronize live repository
   changes`).
 - **Next milestone:** Phase 5 — change impact analysis.
+
+---
+
+## Phase 5 — P1 — Change impact analysis
+
+- **Priority:** P1 (primary product differentiator)
+- **Status:** Pending
+- **Concrete continuation plan (read this before starting):**
+
+  The ground is fully prepared; Phase 5 starts from a clean state:
+
+  1. **Fixture first** — create
+     `backend/tests/fixtures/impact_pkg/` with a hand-derived expected
+     impact graph: `controller.py -> service.py -> repository.py ->
+     database.py` (CALLS chain via imports), one independent sibling
+     branch, one cyclic dependency, and a test module importing the
+     service (`tests/test_service.py` naming so "affected tests" is
+     detectable by name/path convention — document the convention).
+     Write expected caller sets per depth in a JSON file, independently
+     derived.
+  2. **Backend** — add Cypher traversal queries to
+     `graph_db/neo4j_client.py` (reverse CALLS/IMPORTS traversal with
+     `*1..n` bounded depth, cycle-safe by design since bounded depth,
+     deterministic ORDER BY id; forward deps similarly). New routes in
+     `backend/api/routes/graph.py`:
+     - `GET /graph/impact/{node_id:path}` — direct + transitive callers
+       (CALLS/INSTANTIATES/IMPORTS incoming), outgoing dependencies, per-
+       result dependency paths (each result must include a valid path),
+       `max_depth` (default 3, cap 10), `relationship` filter, `project`
+       scoping implicit via node ID prefix; response models distinguish
+       `confirmed` (CALLS/INHERITS/IMPORTS) from nothing else — we emit
+       no heuristic edges, so all results are confirmed; document that.
+     - `GET /graph/callers/{node_id:path}`, `GET /graph/callees/{node_id:path}`
+     - `GET /graph/dependency-path` — `?from=&to=` shortest bounded path
+       over CALLS/IMPORTS.
+     - `GET /graph/affected-tests/{node_id:path}` — callers/importers
+       whose module path or name matches test conventions
+       (`test_*.py`, `tests/`, `*_test.py`); label as heuristic-by-name.
+     - Result limits + pagination on every endpoint; document in
+       docs/API.md and new docs/IMPACT_ANALYSIS.md.
+  3. **Tests** — unit: route/model shape with the FakeGraphStore-style
+     client; **integration** (reuse the disposable-Neo4j module fixture
+     pattern from `tests/test_incremental_integration.py`): index
+     `impact_pkg`, assert repository selection surfaces service +
+     controller but NOT the independent branch; depth=1 excludes
+     controller; cycles terminate; every result includes a valid path;
+     repeated queries are stable.
+  4. **Frontend** — `ImpactPanel.tsx` (direct callers, indirect callers,
+     dependencies, affected modules, potentially affected tests, depth
+     selector, relationship filters, clickable paths that navigate to
+     graph nodes via existing `focusNode`, clear-analysis action,
+     loading/empty/error states, keyboard-accessible controls) + a store
+     slice (`impactStore.ts`) + tests. Wire into App beside
+     NodeInfoPanel.
+  5. Verify: full backend + frontend suites, live stack check, docs
+     (API.md, IMPACT_ANALYSIS.md, CHANGELOG), tracker update, commit
+     `feat(impact): implement dependency impact analysis`.
+
+  Key invariants to carry forward: never claim breakage — results are
+  "could be affected" reachability facts; all edges are statically
+  confirmed (no heuristic edges exist in the canonical graph since
+  Phase 1); IDs are project-scoped so all queries isolate projects by
+  construction.
+
+---
