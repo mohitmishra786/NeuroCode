@@ -213,5 +213,6 @@ Blocked / Deferred (with justification).
     addressed with full edge replacement in Phase 3).
   - Definitions inside compound statements (`if`/`for`) are not
     extracted; their calls attribute to the enclosing function.
-- **Commit SHA:** recorded below after commit.
+- **Commit SHA:** ffa009b (tests/fixtures) + 7b8dbc0 (implementation),
+  both on `feat/local-code-intelligence`.
 - **Next milestone:** Phase 2 — stable project-scoped graph identities.
