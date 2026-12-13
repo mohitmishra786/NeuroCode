@@ -17,10 +17,7 @@ Covers the Phase 3 acceptance criteria:
 """
 
 import asyncio
-import socket
-import subprocess
-import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -31,84 +28,6 @@ from api.routes import graph
 from graph_db.neo4j_client import Neo4jClient
 from parser.project_parser import ProjectParser
 from utils.config import get_settings
-
-IMAGE = "neo4j:5.26-community"
-PASSWORD = "neurocode-integration"
-CONTAINER_NAME = "neurocode-it"
-
-
-def _docker_available() -> bool:
-    try:
-        result = subprocess.run(
-            ["docker", "info"], capture_output=True, timeout=10
-        )
-        return result.returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
-
-
-async def _probe(uri: str) -> bool:
-    """Try to connect with the integration credentials."""
-    settings = get_settings()
-    old = (settings.neo4j.uri, settings.neo4j.user, settings.neo4j.password)
-    settings.neo4j.uri = uri
-    settings.neo4j.user = "neo4j"
-    settings.neo4j.password = PASSWORD
-    client = Neo4jClient()
-    try:
-        return await client.connect(timeout=3.0)
-    finally:
-        await client.close()
-        settings.neo4j.uri, settings.neo4j.user, settings.neo4j.password = old
-
-
-@pytest.fixture(scope="module")
-def neo4j_uri() -> Iterator[str]:
-    """Start a disposable Neo4j container and wait until Bolt is ready."""
-    if not _docker_available():
-        pytest.skip("Docker unavailable; disposable Neo4j integration skipped")
-    port = _free_port()
-    subprocess.run(
-        [
-            "docker", "run", "-d", "--rm",
-            "--name", CONTAINER_NAME,
-            "-p", f"127.0.0.1:{port}:7687",
-            "-e", f"NEO4J_AUTH=neo4j/{PASSWORD}",
-            IMAGE,
-        ],
-        check=True,
-        capture_output=True,
-    )
-    uri = f"bolt://127.0.0.1:{port}"
-    try:
-        deadline = time.monotonic() + 120.0
-        ready = False
-        while time.monotonic() < deadline and not ready:
-            ready = asyncio.run(_probe(uri))
-            if not ready:
-                time.sleep(2.0)
-        if not ready:
-            logs = subprocess.run(
-                ["docker", "logs", CONTAINER_NAME],
-                capture_output=True, text=True, timeout=30,
-            )
-            pytest.fail(
-                "Disposable Neo4j did not become ready in 120s:\n"
-                + logs.stdout[-2000:]
-            )
-        yield uri
-    finally:
-        subprocess.run(
-            ["docker", "rm", "-f", CONTAINER_NAME],
-            capture_output=True,
-            timeout=30,
-        )
 
 
 @pytest.fixture()
@@ -122,7 +41,9 @@ async def client(
     monkeypatch.setattr(settings.watcher, "enabled", False)
     settings.neo4j.uri = neo4j_uri
     settings.neo4j.user = "neo4j"
-    settings.neo4j.password = PASSWORD
+    from tests.conftest import NEO4J_IT_PASSWORD
+
+    settings.neo4j.password = NEO4J_IT_PASSWORD
     db = Neo4jClient()
     assert await db.connect(timeout=10.0)
     await db.clear_database()
@@ -332,7 +253,6 @@ class TestWatcherIntegration:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """End-to-end: real file events -> watcher -> incremental update."""
-        import asyncio
 
         from watcher.service import get_watch_service
 

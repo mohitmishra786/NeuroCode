@@ -17,34 +17,29 @@ Run against a disposable Dockerized Neo4j (reuses the container fixture
 from test_incremental_integration; skipped without Docker).
 """
 
+from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
 from fastapi import BackgroundTasks, HTTPException
 
 from api.routes import graph
 from graph_db.neo4j_client import Neo4jClient
+from tests.conftest import NEO4J_IT_PASSWORD
+from tests.test_incremental_integration import _snapshot  # noqa: F401
 from utils.config import get_settings
-
-# Reuse the disposable-container fixture.
-from tests.test_incremental_integration import (  # noqa: F401
-    neo4j_uri,
-    _snapshot,
-)
 
 
 @pytest.fixture()
 async def review_client(
     neo4j_uri: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Neo4jClient:
+) -> AsyncIterator[Neo4jClient]:
     settings = get_settings()
     monkeypatch.setattr(settings.api, "allowed_parse_paths", [str(tmp_path)])
     monkeypatch.setattr(settings.watcher, "enabled", False)
     settings.neo4j.uri = neo4j_uri
     settings.neo4j.user = "neo4j"
-    settings.neo4j.password = "neurocode-integration"
+    settings.neo4j.password = NEO4J_IT_PASSWORD
     db = Neo4jClient()
     assert await db.connect(timeout=10.0)
     await db.clear_database()
