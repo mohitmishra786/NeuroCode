@@ -46,9 +46,6 @@ async def review_client(
     await db.initialize_schema()
     yield db
     await db.close()
-    graph._project_root = None
-    graph._project_key = None
-
 
 def _make_chain_project(root: Path) -> None:
     """alpha.py -> gamma.py dependency chain (review reproduction)."""
@@ -62,7 +59,6 @@ def _make_chain_project(root: Path) -> None:
     )
     (root / "beta.py").write_text("def standalone() -> int:\n    return 1\n")
 
-
 async def _edges_touching(client: Neo4jClient, prefix: str) -> set[tuple[str, str, str]]:
     """All edges whose source module id starts with ``prefix``."""
     edges = await client.execute_query(
@@ -71,7 +67,6 @@ async def _edges_touching(client: Neo4jClient, prefix: str) -> set[tuple[str, st
         {"prefix": prefix},
     )
     return {(e["source"], e["target"], e["type"]) for e in edges}
-
 
 class TestTask1IncrementalDependencies:
     """P0: incremental relinking must preserve outgoing dependencies."""
@@ -274,7 +269,6 @@ class TestTask1IncrementalDependencies:
             "incremental graph diverges from a clean reindex"
         )
 
-
 class TestTask2MultiProjectRouting:
     """P0: updates must route by project ownership, not by session state."""
 
@@ -333,7 +327,6 @@ class TestTask2MultiProjectRouting:
             )
         assert exc.value.status_code == 400
 
-
 class TestTask3ReindexReconciliation:
     """P0: full reindexing must reconcile obsolete entities."""
 
@@ -385,7 +378,6 @@ class TestTask3ReindexReconciliation:
             "MATCH (n) WHERE n.id = 't3s::alpha.py::Alpha' RETURN n.id as id"
         )
         assert not stale, "deleted class retained after reindex"
-
 
 class TestTask4ProjectPackageHierarchy:
     """P1: Project CONTAINS root packages, linked after creation."""

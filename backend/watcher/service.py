@@ -97,7 +97,11 @@ class WatchService(LoggerMixin):
     # -- event handling ----------------------------------------------------
 
     async def _on_changes(self, changes: list[tuple[Path, str]]) -> None:
-        """Apply a debounced batch of file changes and broadcast."""
+        """Apply a debounced batch of file changes and broadcast.
+
+        Paths are routed to their owning projects; each project's batch
+        commits (and broadcasts) independently.
+        """
         # Import lazily: api.routes.graph imports this module at startup.
         from api.dependencies import get_neo4j_client
         from api.routes.graph import apply_file_changes
@@ -109,24 +113,26 @@ class WatchService(LoggerMixin):
 
         paths = [path for path, _change_type in changes]
         try:
-            response, affected = await apply_file_changes(paths, client)
+            results = await apply_file_changes(paths, client)
         except Exception as e:
             self.log.error("watch_update_failed", error=str(e), files=len(paths))
             return
 
-        if response is None or response.status != "completed":
+        if not results:
             return
 
-        # Broadcast only after the transaction committed.
+        # Broadcast only after each project's transaction committed.
         from api.routes.websocket import broadcast_graph_update
 
-        await broadcast_graph_update(
-            added=response.nodes_added,
-            modified=response.nodes_modified,
-            removed=response.nodes_removed,
-            affected_modules=affected,
-            revision=response.revision,
-        )
+        for project_key, response, affected in results:
+            await broadcast_graph_update(
+                project=project_key,
+                added=response.nodes_added,
+                modified=response.nodes_modified,
+                removed=response.nodes_removed,
+                affected_modules=affected,
+                revision=response.revision,
+            )
 
 
 # Single process-wide instance (watchers are per-project).

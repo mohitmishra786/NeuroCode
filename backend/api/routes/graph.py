@@ -35,12 +35,6 @@ security = HTTPBearer(auto_error=False)
 _change_detector = ChangeDetector()
 _mutation_lock = asyncio.Lock()
 
-# Root and identity of the project indexed in this process. Incremental
-# updates fall back to the database (Project.root_path) when these are
-# unset, so indexing state survives restarts.
-_project_root: Path | None = None
-_project_key: str | None = None
-
 
 class NodeResponse(BaseModel):
     """Response model for a graph node."""
@@ -734,23 +728,18 @@ async def parse_codebase(
             nodes_created = await client.bulk_create_nodes(modules)
             rels_created = await client.bulk_create_relationships(relationships)
 
-            global _project_root, _project_key
-            _project_root = project_parser.root
-            _project_key = project_parser.project_key
-
             # Watch the indexed project for live changes (no-op when the
             # watcher is disabled via settings).
             from watcher.service import get_watch_service
 
             await get_watch_service().ensure_watching(project_parser.root)
-
         logger.info(
             "parse_completed",
             modules=len(modules),
             packages=len(packages),
             nodes=nodes_created,
             relationships=rels_created,
-            project=_project_key,
+            project=project_parser.project_key,
         )
 
         return ParseResponse(
@@ -773,47 +762,109 @@ async def update_changed_files(
     """
     Update the graph for changed files.
 
-    Performs incremental update using the persisted baseline and re-links
-    relationships with the same canonical parser as full ingestion.
-    Target latency: <1s for single file
+    Each path is routed to the indexed project that owns it (resolved
+    from the database, deepest root wins, so several projects can be
+    updated independently and in any order). Batches spanning multiple
+    projects are split and applied per project.
     """
     logger.info("update_requested", file_count=len(request.paths))
 
     try:
-        async with _mutation_lock:
-            response, _affected = await _apply_updates(
-                [Path(p) for p in request.paths], client
-            )
-        return response
+        # apply_file_changes holds the mutation lock internally.
+        results = await apply_file_changes(
+            [Path(p) for p in request.paths], client
+        )
     except HTTPException:
         raise
     except Exception as e:
         logger.error("update_failed", error=str(e))
         raise HTTPException(status_code=500, detail=str(e))
 
+    if not results:
+        return UpdateResponse(status="no_changes", files_updated=0)
+
+    # Aggregate the per-project batches. The normal request touches one
+    # project, in which case every field is exact.
+    aggregated = UpdateResponse(status="completed")
+    for _project_key, response, _affected in results:
+        aggregated.files_updated += response.files_updated
+        aggregated.nodes_added += response.nodes_added
+        aggregated.nodes_modified += response.nodes_modified
+        aggregated.nodes_removed += response.nodes_removed
+        aggregated.revision = response.revision
+    if aggregated.files_updated == 0:
+        return UpdateResponse(status="no_changes", files_updated=0)
+    return aggregated
+
 
 async def apply_file_changes(
     paths: list[Path], client: Neo4jClient
-) -> tuple[UpdateResponse, list[str]]:
+) -> list[tuple[str, UpdateResponse, list[str]]]:
     """
-    Apply file changes through the incremental pipeline (watcher entry).
+    Apply file changes through the incremental pipeline.
+
+    Every path is grouped under its owning indexed project (from the
+    database), and each project's batch is applied independently with its
+    own revision. Watchers and the REST route share this entry point.
 
     Returns:
-        Tuple of (update response, affected canonical module IDs)
+        List of (project_key, update response, affected canonical module
+        IDs) tuples — one per owning project; empty when nothing changed.
     """
+    batches = await _split_by_project(paths, client)
+    results: list[tuple[str, UpdateResponse, list[str]]] = []
     async with _mutation_lock:
-        return await _apply_updates(sorted(set(paths)), client)
+        for (root, project_key), batch_paths in sorted(batches.items()):
+            response, affected = await _apply_updates(
+                root, project_key, sorted(batch_paths), client
+            )
+            if response.status != "no_changes":
+                results.append((project_key, response, affected))
+    return results
+
+
+async def _split_by_project(
+    paths: list[Path], client: Neo4jClient
+) -> dict[tuple[Path, str], list[Path]]:
+    """Group paths by their owning indexed project (deepest root wins)."""
+    batches: dict[tuple[Path, str], list[Path]] = {}
+    unresolved: list[str] = []
+    for path in sorted(set(paths)):
+        state = await client.find_project_for_path(str(path.resolve()))
+        if state is None:
+            unresolved.append(str(path))
+            continue
+        key = (Path(state["root_path"]), state["id"])
+        batches.setdefault(key, []).append(path)
+    if unresolved:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "No indexed project contains these paths; "
+                f"POST /graph/parse first: {unresolved[:3]}"
+            ),
+        )
+    return batches
 
 
 async def _apply_updates(
-    paths: list[Path], client: Neo4jClient
+    root: Path,
+    project_key: str,
+    paths: list[Path],
+    client: Neo4jClient,
 ) -> tuple[UpdateResponse, list[str]]:
     """Incremental graph update backed by the persisted indexing baseline.
 
-    Returns:
+    Applies one project's batch. Returns:
         Tuple of (update response, affected canonical module IDs)
     """
-    root, project_key = await _resolve_project(paths, client)
+    for path in paths:
+        try:
+            path.relative_to(root)
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail=f"Path outside the indexed project: {path}"
+            )
     project_parser = ProjectParser(root, project_key=project_key)
 
     # 1. Load the persisted baseline (survives restarts and CLI ingestion).
@@ -966,10 +1017,6 @@ async def _apply_updates(
             await client.bulk_create_relationships(edges)
         revision = await client.bump_revision(project_key)
 
-    global _project_root, _project_key
-    _project_root = root
-    _project_key = project_key
-
     logger.info(
         "incremental_update_committed",
         project=project_key,
@@ -991,43 +1038,6 @@ async def _apply_updates(
         ),
         sorted(changed_module_ids),
     )
-
-
-async def _resolve_project(
-    paths: list[Path], client: Neo4jClient
-) -> tuple[Path, str]:
-    """Resolve the indexed project for the given paths (session, then DB)."""
-    global _project_root, _project_key
-
-    if _project_root is not None and _project_key is not None:
-        for path in paths:
-            try:
-                path.relative_to(_project_root)
-            except ValueError:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Path outside the indexed project: {path}",
-                )
-        return _project_root, _project_key
-
-    # Restart recovery: find the indexed project containing these paths.
-    state = await client.find_project_for_path(str(paths[0].resolve()))
-    if state is None:
-        raise HTTPException(
-            status_code=400,
-            detail="No indexed project contains these paths; POST /graph/parse first",
-        )
-    root = Path(state["root_path"])
-    for path in paths:
-        try:
-            path.relative_to(root)
-        except ValueError:
-            raise HTTPException(
-                status_code=400, detail=f"Path outside the indexed project: {path}"
-            )
-    _project_root = root
-    _project_key = state["id"]
-    return root, state["id"]
 
 
 def _package_chain_ids(

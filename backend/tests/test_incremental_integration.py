@@ -54,9 +54,6 @@ async def client(
     from watcher.service import get_watch_service
 
     get_watch_service().stop_all()
-    graph._project_root = None
-    graph._project_key = None
-
 
 def _make_fixture_project(root: Path) -> None:
     """Three-file project with cross-module imports and a class."""
@@ -69,7 +66,6 @@ def _make_fixture_project(root: Path) -> None:
     )
     (root / "beta.py").write_text("def standalone() -> int:\n    return 1\n")
     (root / "gamma.py").write_text("def helper() -> str:\n    return 'h'\n")
-
 
 async def _snapshot(client: Neo4jClient) -> tuple[frozenset[tuple[str, tuple[str, ...]]], frozenset[tuple[str, str, str]]]:
     """Canonical snapshot of all nodes and edges for graph equality."""
@@ -87,7 +83,6 @@ async def _snapshot(client: Neo4jClient) -> tuple[frozenset[tuple[str, tuple[str
         frozenset((e["source"], e["target"], e["type"]) for e in edges),
     )
 
-
 class TestIncrementalLifecycle:
     async def test_index_restart_update_matches_clean_reindex(
         self, client: Neo4jClient, tmp_path: Path
@@ -104,9 +99,6 @@ class TestIncrementalLifecycle:
         before = await _snapshot(client)
 
         # 2. Simulate a restart: forget all in-process state.
-        graph._project_root = None
-        graph._project_key = None
-
         # 3. Modify a dependency, rename a file, delete a file, add a file.
         (root / "gamma.py").write_text(
             "def helper() -> str:\n    return 'H'\n\n\n"
@@ -158,10 +150,6 @@ class TestIncrementalLifecycle:
             client,
         )
         before = await _snapshot(client)
-
-        graph._project_root = None
-        graph._project_key = None
-
         response = await graph.update_changed_files(
             graph.UpdateRequest(
                 paths=[str(root / "alpha.py"), str(root / "gamma.py")]
@@ -244,7 +232,6 @@ class TestIncrementalLifecycle:
         )
         assert sorted(parsed) == ["alpha.py", "gamma.py"]  # beta.py untouched
 
-
 class TestWatcherIntegration:
     async def test_file_changes_flow_through_watcher(
         self,
@@ -302,7 +289,6 @@ class TestWatcherIntegration:
         service.stop_all()
         assert not service.is_watching(root)
         set_neo4j_client(None)
-
 
 class TestDatabaseLevelInvariants:
     async def test_repeated_indexing_no_duplicates(

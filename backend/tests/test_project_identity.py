@@ -48,20 +48,17 @@ class TestGitUrlNormalization:
     def test_plain_host_path(self) -> None:
         assert normalize_git_url("git@example.com:team/proj.git") == "example.com/team/proj"
 
-
 def _make_project(root: Path, module_name: str = "main") -> None:
     root.mkdir(parents=True, exist_ok=True)
     (root / f"{module_name}.py").write_text(
         f"def run_{module_name}():\n    return '{module_name}'\n"
     )
 
-
 def _init_git_with_remote(root: Path, remote_url: str) -> None:
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
     subprocess.run(
         ["git", "remote", "add", "origin", remote_url], cwd=root, check=True
     )
-
 
 class TestProjectDetection:
     def test_override_wins(self, tmp_path: Path) -> None:
@@ -88,7 +85,6 @@ class TestProjectDetection:
         key, _ = detect_project(tmp_path, override="weird::key with space")
         assert "::" not in key
         assert " " not in key
-
 
 class TestScopedIdentities:
     def _ids(self, root: Path, key: str | None = None) -> set[str]:
@@ -137,12 +133,10 @@ class TestScopedIdentities:
         second = self._ids(tmp_path, key="stable")
         assert first == second
 
-
 @pytest.fixture
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     monkeypatch.setattr(graph, "_change_detector", ChangeDetector())
-    monkeypatch.setattr(graph, "_project_root", None)
-    monkeypatch.setattr(graph, "_project_key", None)
+
     monkeypatch.setattr(get_settings().api, "allowed_parse_paths", [str(tmp_path)])
     # Unit tests must not spawn real filesystem observers.
     monkeypatch.setattr(get_settings().watcher, "enabled", False)
@@ -154,7 +148,6 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     db.get_import_targets.return_value = (set(), set())
     db.find_modules_by_qualified_prefix.return_value = []
     return db
-
 
 class TestProjectRoutes:
     async def test_parse_creates_project_node(
@@ -208,7 +201,7 @@ class TestProjectRoutes:
         assert response.projects[0].id == "github.com/acme/widget"
         assert response.projects[0].root_count == 3
 
-    async def test_update_uses_session_project_key(
+    async def test_update_uses_owning_project_key(
         self, tmp_path: Path, client: MagicMock
     ) -> None:
         path = tmp_path.resolve() / "mod.py"
@@ -218,8 +211,20 @@ class TestProjectRoutes:
             BackgroundTasks(),
             client,
         )
+        # Resolution is database-driven (no session state): configure the
+        # owning project for the changed path.
+        client.find_project_for_path.return_value = {
+            "id": "webapp",
+            "root_path": str(tmp_path.resolve()),
+            "revision": 1,
+        }
         path.write_text("def second(): pass\n")
         client.reset_mock()
+        client.find_project_for_path.return_value = {
+            "id": "webapp",
+            "root_path": str(tmp_path.resolve()),
+            "revision": 1,
+        }
         result = await graph.update_changed_files(
             graph.UpdateRequest(paths=[str(path)]), client
         )

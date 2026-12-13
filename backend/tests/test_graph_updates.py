@@ -209,16 +209,13 @@ class FakeGraphStore:
                 matching.add(module["id"])
         return sorted(matching)
 
-
 @pytest.fixture
 def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeGraphStore:
-    monkeypatch.setattr(graph, "_project_root", None)
-    monkeypatch.setattr(graph, "_project_key", None)
+
     monkeypatch.setattr(get_settings().api, "allowed_parse_paths", [str(tmp_path)])
     # Unit tests must not spawn real filesystem observers.
     monkeypatch.setattr(get_settings().watcher, "enabled", False)
     return FakeGraphStore()
-
 
 async def test_mixed_update(store: FakeGraphStore, tmp_path: Path) -> None:
     keep, change, remove = [tmp_path.resolve() / n for n in ("a.py", "b.py", "c.py")]
@@ -251,7 +248,6 @@ async def test_mixed_update(store: FakeGraphStore, tmp_path: Path) -> None:
     assert (await graph.update_changed_files(request, cast(Neo4jClient, store))).status == "no_changes"
     assert store.revision == 1  # no-op did not bump
 
-
 async def test_update_requires_indexed_project(
     store: FakeGraphStore, tmp_path: Path
 ) -> None:
@@ -261,7 +257,6 @@ async def test_update_requires_indexed_project(
     with pytest.raises(HTTPException) as exc:
         await graph.update_changed_files(request, cast(Neo4jClient, store))
     assert exc.value.status_code == 400
-
 
 async def test_update_outside_project_is_rejected(
     store: FakeGraphStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -284,7 +279,6 @@ async def test_update_outside_project_is_rejected(
     with pytest.raises(HTTPException) as exc:
         await graph.update_changed_files(request, cast(Neo4jClient, store))
     assert exc.value.status_code == 400
-
 
 async def test_failed_update_rolls_back_and_retries(
     store: FakeGraphStore, tmp_path: Path
@@ -319,7 +313,6 @@ async def test_failed_update_rolls_back_and_retries(
     assert store.revision == 1
     assert any(f.name == "extra" for f in store.modules["testproj::new.py"].functions)
 
-
 async def test_update_after_restart_uses_persisted_baseline(
     store: FakeGraphStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -335,8 +328,6 @@ async def test_update_after_restart_uses_persisted_baseline(
     )
 
     # Simulate a restart: clear all in-process state.
-    monkeypatch.setattr(graph, "_project_root", None)
-    monkeypatch.setattr(graph, "_project_key", None)
 
     second.write_text("def helper(): pass\n\n\ndef extra():\n    return helper()\n")
     result = await graph.update_changed_files(
@@ -352,7 +343,6 @@ async def test_update_after_restart_uses_persisted_baseline(
         if src == "testproj::first.py"
     ]
     assert ("testproj::first.py", "testproj::second.py") in edges
-
 
 async def test_incremental_matches_full_parse(
     store: FakeGraphStore, tmp_path: Path
@@ -402,7 +392,6 @@ async def test_incremental_matches_full_parse(
         (src, tgt) for src, tgt in store.imports
     }
 
-
 async def test_unchanged_files_are_not_reparsed(
     store: FakeGraphStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -440,7 +429,6 @@ async def test_unchanged_files_are_not_reparsed(
     )
     assert sorted(parse_calls) == ["first.py", "second.py"]
 
-
 async def test_clear_cache_after_storage(
     store: FakeGraphStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -455,7 +443,6 @@ async def test_clear_cache_after_storage(
     credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials="test-key")
     await graph.clear_graph(credentials, cast(Neo4jClient, store))
     assert not await graph._change_detector.get_all_modules()
-
 
 def test_update_paths(tmp_path: Path, store: FakeGraphStore) -> None:
     deleted = tmp_path / "removed" / "file.py"

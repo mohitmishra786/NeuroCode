@@ -312,6 +312,7 @@ async def broadcast_file_change(path: str, change_type: str) -> None:
 
 
 async def broadcast_graph_update(
+    project: str = "",
     added: int = 0,
     modified: int = 0,
     removed: int = 0,
@@ -324,6 +325,7 @@ async def broadcast_graph_update(
     Called after the graph has been updated and the revision committed.
 
     Args:
+        project: Project key whose graph changed
         added: Number of nodes added
         modified: Number of nodes modified
         removed: Number of nodes removed
@@ -332,6 +334,7 @@ async def broadcast_graph_update(
     """
     await manager.broadcast({
         "type": "graph_updated",
+        "project": project,
         "added_count": added,
         "modified_count": modified,
         "removed_count": removed,
