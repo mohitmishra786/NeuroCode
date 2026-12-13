@@ -17,7 +17,7 @@ from functools import wraps
 from typing import Any
 
 from fastapi import HTTPException, Request, Response
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from utils.config import get_settings
 from utils.logger import LoggerMixin
@@ -192,7 +192,7 @@ class RateLimitMiddleware:
             await response(scope, receive, send)
             return
 
-        async def send_with_headers(message: dict[str, Any]) -> None:
+        async def send_with_headers(message: Message) -> None:
             if message.get("type") == "http.response.start":
                 headers = list(message.get("headers") or [])
                 headers.extend(

@@ -224,7 +224,7 @@ class ChangeDetector(LoggerMixin):
 
         nodes_to_recalc = set(changes.modified_nodes | changes.added_nodes | changes.removed_nodes)
 
-        for file_path, module in self._module_cache.items():
+        for file_path in self._module_cache:
             module_needs_recalc = False
             file_hashes = self._hash_cache.get(file_path, {})
 

@@ -7,26 +7,28 @@ Requires Python 3.11+.
 
 import asyncio
 import fnmatch
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from watchdog.observers import Observer
 from watchdog.events import (
-    FileSystemEventHandler,
-    FileCreatedEvent,
-    FileModifiedEvent,
-    FileDeletedEvent,
-    FileMovedEvent,
     DirCreatedEvent,
     DirDeletedEvent,
     DirModifiedEvent,
     DirMovedEvent,
+    FileCreatedEvent,
+    FileDeletedEvent,
+    FileModifiedEvent,
+    FileMovedEvent,
+    FileSystemEventHandler,
 )
+from watchdog.observers import Observer
+from watchdog.observers.api import BaseObserver
 
-from watcher.debouncer import Debouncer
 from utils.config import get_settings
-from utils.logger import LoggerMixin
+from utils.logger import LoggerMixin, get_logger
+from watcher.debouncer import Debouncer
 
 
 class PythonFileHandler(FileSystemEventHandler, LoggerMixin):
@@ -68,7 +70,7 @@ class PythonFileHandler(FileSystemEventHandler, LoggerMixin):
         if isinstance(event, DirCreatedEvent):
             return
 
-        path = event.src_path
+        path = os.fsdecode(event.src_path)
         if not self._is_python_file(path) or self._should_ignore(path):
             return
 
@@ -80,7 +82,7 @@ class PythonFileHandler(FileSystemEventHandler, LoggerMixin):
         if isinstance(event, DirModifiedEvent):
             return
 
-        path = event.src_path
+        path = os.fsdecode(event.src_path)
         if not self._is_python_file(path) or self._should_ignore(path):
             return
 
@@ -92,7 +94,7 @@ class PythonFileHandler(FileSystemEventHandler, LoggerMixin):
         if isinstance(event, DirDeletedEvent):
             return
 
-        path = event.src_path
+        path = os.fsdecode(event.src_path)
         if not self._is_python_file(path) or self._should_ignore(path):
             return
 
@@ -104,8 +106,8 @@ class PythonFileHandler(FileSystemEventHandler, LoggerMixin):
         if isinstance(event, DirMovedEvent):
             return
 
-        src_path = event.src_path
-        dest_path = event.dest_path
+        src_path = os.fsdecode(event.src_path)
+        dest_path = os.fsdecode(event.dest_path)
 
         # Handle source as deleted
         if self._is_python_file(src_path) and not self._should_ignore(src_path):
@@ -169,7 +171,7 @@ class FileWatcher(LoggerMixin):
             ignore_patterns=self._ignore_patterns,
         )
 
-        self._observer: Observer | None = None
+        self._observer: BaseObserver | None = None
         self._running = False
         self._closed = False
         FileWatcher._instances.add(self)
@@ -188,7 +190,7 @@ class FileWatcher(LoggerMixin):
                 instance.stop()
                 closed_count += 1
         if closed_count > 0:
-            cls.log.info("closed_all_watchers", count=closed_count)
+            get_logger(cls.__name__).info("closed_all_watchers", count=closed_count)
 
     def __del__(self) -> None:
         """Ensure instance is cleaned up when garbage collected."""

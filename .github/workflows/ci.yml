@@ -35,29 +35,10 @@ jobs:
           pip install -r requirements.txt
 
       - name: Ruff
-        # Gate on modules we own tightly; full tree still has legacy noise
-        run: >
-          python -m ruff check
-          api/
-          utils/
-          merkle/
-          graph_db/
-          parser/tree_sitter_parser.py
-          tests/
-          --output-format=github
+        run: python -m ruff check . --output-format=github
 
-      - name: Mypy (advisory)
-        # Strict mypy is repo policy; full tree still has pre-existing type debt.
-        # Report only — do not block merge until debt is paid down.
-        continue-on-error: true
-        run: >
-          python -m mypy
-          api/
-          utils/
-          merkle/
-          graph_db/
-          parser/tree_sitter_parser.py
-          --config-file pyproject.toml
+      - name: Mypy
+        run: python -m mypy .
 
       - name: Pytest
         env:

@@ -5,6 +5,7 @@ Verifies that Neo4j connections are properly managed and cleaned up.
 """
 
 import asyncio
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -14,7 +15,7 @@ class TestNeo4jClientLifecycle:
     """Test cases for Neo4jClient lifecycle management."""
 
     @pytest.fixture(autouse=True)
-    def reset_instances(self) -> None:
+    def reset_instances(self) -> Iterator[None]:
         """Reset instance tracking before each test."""
         from graph_db.neo4j_client import Neo4jClient
         Neo4jClient._instances.clear()

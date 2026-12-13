@@ -9,9 +9,10 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from typing import Any
 
-from neo4j import AsyncDriver, AsyncGraphDatabase, AsyncSession
+from neo4j import AsyncDriver, AsyncGraphDatabase, AsyncSession, AsyncTransaction
 from neo4j.exceptions import ServiceUnavailable, SessionExpired, TransientError
 
 from graph_db.schema import GraphSchema
@@ -67,6 +68,9 @@ class Neo4jClient(LoggerMixin):
     def __init__(self) -> None:
         """Initialize the Neo4j client."""
         self._driver: AsyncDriver | None = None
+        self._transaction: ContextVar[AsyncTransaction | None] = ContextVar(
+            "graph_transaction", default=None
+        )
         self._settings = get_settings().neo4j
         self._closed = False
         self._connection_time: float | None = None
@@ -194,6 +198,18 @@ class Neo4jClient(LoggerMixin):
         finally:
             await session.close()
 
+    @asynccontextmanager
+    async def graph_update(self) -> AsyncIterator[None]:
+        """Commit node and edge changes together, isolated from concurrent readers."""
+        async with self.session() as session:
+            async with await session.begin_transaction(timeout=self._settings.query_timeout) as tx:
+                token = self._transaction.set(tx)
+                try:
+                    yield
+                    await tx.commit()
+                finally:
+                    self._transaction.reset(token)
+
     async def execute_query(
         self,
         query: str,
@@ -219,6 +235,11 @@ class Neo4jClient(LoggerMixin):
         """
         if timeout is None:
             timeout = self._settings.query_timeout
+
+        tx = self._transaction.get()
+        if tx is not None:
+            result = await tx.run(query, parameters or {})
+            return await result.data()
 
         last_error: Exception | None = None
         bounded_retries = min(retries, _MAX_RETRY_ATTEMPTS)
@@ -364,8 +385,8 @@ class Neo4jClient(LoggerMixin):
         results = await asyncio.gather(*all_tasks, return_exceptions=True)
 
         for result in results:
-            if isinstance(result, Exception):
-                continue
+            if isinstance(result, BaseException):
+                raise result
             stmt, error = result
             if error:
                 if stmt in constraint_stmts:
@@ -609,22 +630,17 @@ class Neo4jClient(LoggerMixin):
         """
         rel_type = _validate_relationship_type(rel.relationship_type.value.upper())
 
-        prop_names = list(rel.properties.keys())
-        prop_setters = "\n            ".join(f"r.{k} = ${k}" for k in prop_names)
-
         query = f"""
         MATCH (source {{id: $source_id}})
         MATCH (target {{id: $target_id}})
         MERGE (source)-[r:{rel_type}]->(target)
-        {f'SET {prop_setters}' if prop_setters else ''}
+        SET r += $properties
         """
-
-        params = {
-            "source_id": str(rel.source_id),
-            "target_id": str(rel.target_id),
-            **rel.properties,
-        }
-        await self.execute_write(query, params)
+        await self.execute_query(query, {
+            "source_id": rel.source_id,
+            "target_id": rel.target_id,
+            "properties": rel.properties,
+        })
 
     # Bulk operations
 
@@ -699,15 +715,7 @@ class Neo4jClient(LoggerMixin):
             Number of relationships created
         """
         for rel in relationships:
-            try:
-                await self.create_relationship(rel)
-            except Exception as e:
-                self.log.warning(
-                    "relationship_creation_failed",
-                    source=str(rel.source_id),
-                    target=str(rel.target_id),
-                    error=str(e),
-                )
+            await self.create_relationship(rel)
 
         self.log.info("bulk_relationships_created", count=len(relationships))
         return len(relationships)
@@ -922,6 +930,21 @@ class Neo4jClient(LoggerMixin):
         node_data["labels"] = record["labels"]
         node_data["child_count"] = record["child_count"]
         return node_data
+
+    async def clear_module_contents(self, module_path: str) -> None:
+        """Retain the module and incoming links while replacing its symbols and imports."""
+        await self.execute_query(
+            """
+            MATCH (m:Module {path: $path})
+            OPTIONAL MATCH (m)-[r:IMPORTS]->()
+            DELETE r
+            WITH DISTINCT m
+            MATCH (m)-[:CONTAINS*1..]->(child)
+            WITH DISTINCT child
+            DETACH DELETE child
+            """,
+            {"path": module_path},
+        )
 
     async def delete_module(self, module_path: str) -> int:
         """

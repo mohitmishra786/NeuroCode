@@ -7,10 +7,10 @@ Requires Python 3.11+.
 
 import logging
 import sys
-from typing import Any
+from typing import Any, cast
 
 import structlog
-from structlog.types import Processor
+from structlog.types import EventDict, Processor
 
 from utils.config import get_settings
 
@@ -58,23 +58,23 @@ def _sanitize_value(key: str, value: Any) -> Any:
 
 
 def _sanitize_event_dict(
-    logger: logging.Logger, method_name: str, event_dict: dict[str, Any]
-) -> dict[str, Any]:
+    logger: logging.Logger, method_name: str, event_dict: EventDict
+) -> EventDict:
     """Sanitize sensitive data from event dict."""
     return {k: _sanitize_value(k, v) for k, v in event_dict.items()}
 
 
 def _add_app_context(
-    logger: logging.Logger, method_name: str, event_dict: dict[str, Any]
-) -> dict[str, Any]:
+    logger: logging.Logger, method_name: str, event_dict: EventDict
+) -> EventDict:
     """Add application context to all log entries."""
     event_dict.update(_get_app_context())
     return event_dict
 
 
 def _extract_from_record(
-    logger: logging.Logger, method_name: str, event_dict: dict[str, Any]
-) -> dict[str, Any]:
+    logger: logging.Logger, method_name: str, event_dict: EventDict
+) -> EventDict:
     """Extract useful info from the log record if present."""
     record = event_dict.get("_record")
     if record is not None:
@@ -154,7 +154,7 @@ def get_logger(name: str | None = None) -> structlog.stdlib.BoundLogger:
     Returns:
         Configured structlog logger
     """
-    return structlog.get_logger(name)
+    return structlog.stdlib.get_logger(name)
 
 
 # Pre-configured logger for quick imports
@@ -181,4 +181,4 @@ class LoggerMixin:
         mangled_attr = f"_LoggerMixin__log_{cls_name.replace('.', '_')}"
         if not hasattr(self, mangled_attr):
             setattr(self, mangled_attr, get_logger(cls_name))
-        return getattr(self, mangled_attr)
+        return cast(structlog.stdlib.BoundLogger, getattr(self, mangled_attr))

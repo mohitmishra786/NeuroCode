@@ -12,6 +12,7 @@ import argparse
 import asyncio
 import sys
 from pathlib import Path
+from typing import Any
 
 
 def _ensure_backend_path() -> None:
@@ -62,7 +63,6 @@ def main(argv: list[str] | None = None) -> int:
         # Delegate to scripts/parse_codebase async entry
         repo_root = Path(__file__).resolve().parent.parent
         sys.path.insert(0, str(repo_root / "backend"))
-        from scripts.parse_codebase import parse_codebase  # type: ignore[import-not-found]
 
         # parse_codebase lives under scripts — import via runpy fallback
         try:
@@ -84,7 +84,7 @@ def main(argv: list[str] | None = None) -> int:
     return 1
 
 
-async def _run_parse(path: Path, clear: bool, exclude_tests: bool) -> dict:
+async def _run_parse(path: Path, clear: bool, exclude_tests: bool) -> dict[str, Any]:
     """Import parse_codebase from scripts directory."""
     import importlib.util
 
@@ -97,11 +97,12 @@ async def _run_parse(path: Path, clear: bool, exclude_tests: bool) -> dict:
     # Ensure backend on path before load
     sys.path.insert(0, str(repo_root / "backend"))
     spec.loader.exec_module(mod)
-    return await mod.parse_codebase(
+    result: dict[str, Any] = await mod.parse_codebase(
         path,
         clear_existing=clear,
         exclude_tests=exclude_tests,
     )
+    return result
 
 
 if __name__ == "__main__":

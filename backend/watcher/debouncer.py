@@ -8,9 +8,8 @@ Requires Python 3.11+.
 import asyncio
 import threading
 import time
-from collections import defaultdict
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 

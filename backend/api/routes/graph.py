@@ -5,6 +5,7 @@ REST endpoints for graph operations.
 Requires Python 3.11+.
 """
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,7 @@ from pydantic import BaseModel, Field, field_validator
 from api.dependencies import require_neo4j_client
 from api.path_security import validate_parse_directory
 from graph_db.neo4j_client import Neo4jClient
-from merkle.change_detector import ChangeDetector
+from merkle.change_detector import ChangeDetector, ChangeSet
 from parser.relationship_extractor import RelationshipExtractor
 from parser.tree_sitter_parser import TreeSitterParser
 from utils.config import get_settings
@@ -28,7 +29,7 @@ security = HTTPBearer(auto_error=False)
 # Shared state for parser and change detector (lazy-ish module init)
 _parser = TreeSitterParser()
 _change_detector = ChangeDetector()
-_relationship_extractor = RelationshipExtractor()
+_mutation_lock = asyncio.Lock()
 
 
 class NodeResponse(BaseModel):
@@ -118,6 +119,23 @@ class UpdateRequest(BaseModel):
     """Request model for updating changed files."""
 
     paths: list[str] = Field(..., description="List of changed file paths")
+
+    @field_validator("paths")
+    @classmethod
+    def validate_paths(cls, paths: list[str]) -> list[str]:
+        unique: dict[str, None] = {}
+        for raw in paths:
+            path = Path(raw).expanduser()
+            if ".." in path.parts or path.suffix != ".py":
+                raise ValueError("Expected a Python file under an allowed parse directory")
+            resolved = path.resolve()
+            # Deleted files can have missing parent directories.
+            parent = next((p for p in resolved.parents if p.exists()), resolved.parent)
+            validate_parse_directory(str(parent))
+            if resolved.exists() and not resolved.is_file():
+                raise ValueError("Expected a Python file")
+            unique[str(resolved)] = None
+        return list(unique)
 
 
 class UpdateResponse(BaseModel):
@@ -588,7 +606,7 @@ async def parse_codebase(
     """
     Parse a Python codebase and populate the graph.
 
-    This is an async operation that runs in the background.
+    The response is returned after storage completes.
     Large codebases may take several seconds to parse.
     """
     logger.info("parse_requested", path=request.path)
@@ -646,18 +664,14 @@ async def parse_codebase(
         )
 
     # Extract relationships
-    relationships = _relationship_extractor.extract_relationships(modules)
+    relationships = RelationshipExtractor().extract_relationships(modules)
 
     # Store in Neo4j
     try:
-        # Clear existing data (optional - could be made configurable)
-        # await client.clear_database()
-
-        nodes_created = await client.bulk_create_nodes(modules)
-        rels_created = await client.bulk_create_relationships(relationships)
-
-        # Initialize change detector cache
-        _change_detector.initialize_from_modules(modules)
+        async with _mutation_lock:
+            nodes_created = await client.bulk_create_nodes(modules)
+            rels_created = await client.bulk_create_relationships(relationships)
+            await _change_detector.initialize_from_modules(modules)
 
         logger.info(
             "parse_completed",
@@ -691,49 +705,67 @@ async def update_changed_files(
     """
     logger.info("update_requested", file_count=len(request.paths))
 
-    paths = [Path(p) for p in request.paths]
-    changes = _change_detector.detect_changes_batch(paths)
-
-    if not changes.has_changes:
-        return UpdateResponse(status="no_changes", files_updated=len(paths))
-
     try:
-        # Get updated modules
-        updated_modules = [
-            _change_detector.get_module(Path(p))
-            for p in changes.affected_modules
-            if _change_detector.get_module(Path(p))
-        ]
-
-        # Delete removed nodes
-        for removed in changes.removed_nodes:
-            # Find the module path and delete
-            for path_str in changes.affected_modules:
-                path = Path(path_str)
-                if path.exists():
-                    await client.delete_module(str(path))
-                    break
-
-        # Create/update nodes
-        nodes_created = 0
-        if updated_modules:
-            nodes_created = await client.bulk_create_nodes(updated_modules)
-
-            # Re-extract and create relationships
-            relationships = _relationship_extractor.extract_relationships(updated_modules)
-            await client.bulk_create_relationships(relationships)
-
-        return UpdateResponse(
-            status="completed",
-            files_updated=len(request.paths),
-            nodes_added=len(changes.added_nodes),
-            nodes_modified=len(changes.modified_nodes),
-            nodes_removed=len(changes.removed_nodes),
-        )
-
+        async with _mutation_lock:
+            return await _apply_updates([Path(p) for p in request.paths], client)
     except Exception as e:
         logger.error("update_failed", error=str(e))
         raise HTTPException(status_code=500, detail=str(e))
+
+
+async def _apply_updates(paths: list[Path], client: Neo4jClient) -> UpdateResponse:
+    # Stage changes separately so failed writes remain retryable.
+    modules = {m.path: m for m in await _change_detector.get_all_modules()}
+    staged = ChangeDetector()
+    await staged.initialize_from_modules([modules[p] for p in paths if p in modules])
+    changes = ChangeSet()
+    replacements = []
+    deleted = []
+    for path in paths:
+        delta = await staged.detect_changes(path)
+        if not delta.has_changes:
+            continue
+        changes = changes.merge(delta)
+        module = await staged.get_module(path)
+        if module is None:
+            deleted.append(path)
+            modules.pop(path, None)
+        else:
+            replacements.append(module)
+            modules[path] = module
+
+    if not changes.has_changes:
+        return UpdateResponse(status="no_changes", files_updated=0)
+
+    # Resolve both ends against the project, including callers in unchanged files.
+    relationships = RelationshipExtractor().extract_relationships(list(modules.values()))
+    affected = changes.affected_modules
+    edges = [
+        rel for rel in relationships
+        if rel.source_id.partition("::")[0] in affected
+        or rel.target_id.partition("::")[0] in affected
+    ]
+    async with client.graph_update():
+        for path in deleted:
+            await client.delete_module(str(path))
+        for module in replacements:
+            await client.clear_module_contents(str(module.path))
+        if replacements:
+            await client.bulk_create_nodes(replacements)
+        if edges:
+            await client.bulk_create_relationships(edges)
+
+    for path in deleted:
+        await _change_detector.remove_file(path)
+    await _change_detector.initialize_from_modules(replacements)
+    return UpdateResponse(
+        status="completed",
+        files_updated=len(affected),
+        nodes_added=len(changes.added_nodes),
+        nodes_modified=len(changes.modified_nodes),
+        nodes_removed=len(changes.removed_nodes),
+    )
+
 
 @router.delete("/clear")
 async def clear_graph(
@@ -749,16 +781,17 @@ async def clear_graph(
     settings = get_settings()
     
     # Validate API key if configured
-    if settings.api_key:
-        if credentials is None or credentials.credentials != settings.api_key:
+    if settings.api.api_key:
+        if credentials is None or credentials.credentials != settings.api.api_key:
             logger.warning("unauthorized_clear_attempt")
             raise HTTPException(status_code=401, detail="Invalid or missing API key")
     
     logger.warning("clear_graph_requested")
 
     try:
-        await client.clear_database()
-        _change_detector.clear_cache()
+        async with _mutation_lock:
+            await client.clear_database()
+            await _change_detector.clear_cache()
         return {"status": "cleared"}
 
     except Exception as e:
