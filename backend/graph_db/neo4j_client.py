@@ -440,16 +440,16 @@ class Neo4jClient(LoggerMixin):
 
     # Node operations
 
-    async def create_project(
-        self, project: ProjectInfo, root_package_ids: list[str] | None = None
-    ) -> str:
+    async def create_project(self, project: ProjectInfo) -> str:
         """
-        Create (or refresh) a Project node and link its root packages.
+        Create (or refresh) a Project node.
+
+        Root packages must be linked separately with ``link_project_roots``
+        after they have been stored, so the CONTAINS edges exist only for
+        packages that are actually in the graph.
 
         Args:
             project: ProjectInfo describing the indexed repository
-            root_package_ids: IDs of top-level packages to attach via
-                CONTAINS (idempotent MERGE)
 
         Returns:
             Node ID
@@ -462,10 +462,6 @@ class Neo4jClient(LoggerMixin):
             proj.remote_url = $remote_url,
             proj.index_version = $index_version,
             proj.last_indexed = datetime()
-        WITH proj
-        UNWIND $root_package_ids as pkg_id
-        MATCH (p:Package {id: pkg_id})
-        MERGE (proj)-[:CONTAINS]->(p)
         RETURN proj.id as id
         """
         params = {
@@ -474,22 +470,33 @@ class Neo4jClient(LoggerMixin):
             "root_path": str(project.root_path),
             "remote_url": project.remote_url,
             "index_version": project.index_version,
-            "root_package_ids": root_package_ids or [],
         }
-        if not root_package_ids:
-            # UNWIND over an empty list drops the row; re-run without it.
-            query = """
-            MERGE (proj:Project {id: $id})
-            ON CREATE SET proj.revision = 1
-            SET proj.name = $name,
-                proj.root_path = $root_path,
-                proj.remote_url = $remote_url,
-                proj.index_version = $index_version,
-                proj.last_indexed = datetime()
-            RETURN proj.id as id
-            """
         result = await self.execute_query(query, params)
         return result[0]["id"] if result else project.id
+
+    async def link_project_roots(
+        self, project_key: str, root_package_ids: list[str]
+    ) -> int:
+        """
+        Attach a project's root packages (idempotent MERGE).
+
+        Must run after the packages have been stored. Returns the number
+        of links (existing links are not double-counted).
+        """
+        if not root_package_ids:
+            return 0
+        query = """
+        MATCH (proj:Project {id: $project_key})
+        UNWIND $root_package_ids as pkg_id
+        MATCH (p:Package {id: pkg_id})
+        MERGE (proj)-[:CONTAINS]->(p)
+        RETURN count(p) as linked
+        """
+        results = await self.execute_query(
+            query,
+            {"project_key": project_key, "root_package_ids": root_package_ids},
+        )
+        return results[0]["linked"] if results else 0
 
     async def list_projects(self) -> list[dict[str, Any]]:
         """List all indexed projects."""

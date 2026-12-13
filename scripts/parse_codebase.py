@@ -104,12 +104,17 @@ async def parse_codebase(
 
         await client.initialize_schema()
 
+        # Store the project identity; root packages are linked after they
+        # exist (see link_project_roots below).
         logger.info("storing_project", project=parser.project_key)
-        root_package_ids = [p.id for p in packages if not p.parent_id]
-        await client.create_project(parser.project, root_package_ids=root_package_ids)
+        await client.create_project(parser.project)
 
         logger.info("storing_packages", count=len(packages))
         packages_created = await client.bulk_create_packages(packages)
+
+        # Link the project to its root packages after creation.
+        root_package_ids = [p.id for p in packages if not p.parent_id]
+        await client.link_project_roots(parser.project_key, root_package_ids)
 
         logger.info("storing_nodes", count=len(modules))
         nodes_created = await client.bulk_create_nodes(modules)

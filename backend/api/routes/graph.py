@@ -712,19 +712,22 @@ async def parse_codebase(
     # Store in Neo4j
     try:
         async with _mutation_lock:
-            # Persist the indexing baseline (content + symbol hashes) on the
-            # nodes themselves so incremental updates survive restarts.
+            # Persist the indexing baseline (content + symbol hashes) on
+            # the nodes themselves so incremental updates survive restarts.
             from merkle.hash_calculator import HashCalculator
 
             hasher = HashCalculator()
             for module in modules:
                 hasher.hash_tree(module)
 
-            root_package_ids = [p.id for p in packages if not p.parent_id]
-            await client.create_project(
-                project_parser.project, root_package_ids=root_package_ids
-            )
+            await client.create_project(project_parser.project)
             await client.bulk_create_packages(packages)
+            # Link the project to its root packages AFTER they are stored;
+            # MERGE keeps repeated indexing idempotent.
+            root_package_ids = [p.id for p in packages if not p.parent_id]
+            await client.link_project_roots(
+                project_parser.project_key, root_package_ids
+            )
             nodes_created = await client.bulk_create_nodes(modules)
             rels_created = await client.bulk_create_relationships(relationships)
 
@@ -733,6 +736,7 @@ async def parse_codebase(
             from watcher.service import get_watch_service
 
             await get_watch_service().ensure_watching(project_parser.root)
+
         logger.info(
             "parse_completed",
             modules=len(modules),
@@ -1005,8 +1009,14 @@ async def _apply_updates(
 
     # 5. Commit atomically; the revision only advances on success.
     async with client.graph_update():
-        await client.create_project(project_parser.project, root_package_ids=[])
+        await client.create_project(project_parser.project)
         await client.bulk_create_packages(project_parser.packages)
+        # Link newly discovered root packages to the project (after the
+        # packages exist); MERGE keeps this idempotent.
+        root_package_ids = [
+            p.id for p in project_parser.packages if not p.parent_id
+        ]
+        await client.link_project_roots(project_key, root_package_ids)
         for path in deleted:
             await client.delete_module(str(path))
         for module in replacements:

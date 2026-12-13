@@ -69,11 +69,22 @@ class FakeGraphStore:
                 "id": project.id,
                 "root_path": str(project.root_path),
                 "revision": self.revision or 1,
+                "root_count": len(root_package_ids or []),
             }
             self.write_calls.append("create_project")
 
         self._stage(apply)
         return str(project.id)
+
+    async def link_project_roots(
+        self, project_key: str, root_package_ids: list[str]
+    ) -> int:
+        def apply() -> None:
+            if self.project is not None:
+                self.project["root_count"] = len(root_package_ids)
+
+        self._stage(apply)
+        return len(root_package_ids)
 
     async def bulk_create_packages(self, packages: list[Any]) -> int:
         def apply() -> None:
