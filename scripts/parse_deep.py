@@ -31,6 +31,7 @@ logger = get_logger("parse_deep")
 async def parse_project(
     root_path: Path,
     clear_existing: bool = False,
+    project_key: str | None = None,
 ) -> dict:
     """
     Parse a Python project using deep symbol resolution.
@@ -38,6 +39,7 @@ async def parse_project(
     Args:
         root_path: Path to the Python project
         clear_existing: Whether to clear existing graph data
+        project_key: Optional explicit project key for ID scoping
 
     Returns:
         Dictionary with parsing statistics
@@ -47,7 +49,7 @@ async def parse_project(
     logger.info("starting_deep_parse", path=str(root_path))
     
     # Initialize the project parser
-    parser = ProjectParser(root_path)
+    parser = ProjectParser(root_path, project_key=project_key)
     
     # Execute 3-pass parsing
     packages, modules, relationships = parser.parse_project()
@@ -79,6 +81,10 @@ async def parse_project(
             await client.clear_database()
         
         await client.initialize_schema()
+        
+        # Store the project identity and link its root packages
+        root_package_ids = [p.id for p in packages if not p.parent_id]
+        await client.create_project(parser.project, root_package_ids=root_package_ids)
         
         # Store packages first
         logger.info("storing_packages", count=len(packages))
@@ -135,6 +141,12 @@ def main() -> None:
         action="store_true",
         help="Clear existing graph data before parsing",
     )
+    arg_parser.add_argument(
+        "--project",
+        type=str,
+        default=None,
+        help="Explicit project key for ID scoping (defaults to the git origin remote, or the directory name)",
+    )
 
     args = arg_parser.parse_args()
     
@@ -147,7 +159,7 @@ def main() -> None:
         sys.exit(1)
     
     try:
-        result = asyncio.run(parse_project(args.path, clear_existing=args.clear))
+        result = asyncio.run(parse_project(args.path, clear_existing=args.clear, project_key=args.project))
         
         if "error" in result:
             print(f"Error: {result['error']}")

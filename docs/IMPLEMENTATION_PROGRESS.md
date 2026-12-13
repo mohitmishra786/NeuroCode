@@ -216,3 +216,73 @@ Blocked / Deferred (with justification).
 - **Commit SHA:** ffa009b (tests/fixtures) + 7b8dbc0 (implementation),
   both on `feat/local-code-intelligence`.
 - **Next milestone:** Phase 2 — stable project-scoped graph identities.
+
+---
+
+## Phase 2 — P0 — Stable graph identities
+
+- **Priority:** P0
+- **Status:** Verified
+- **Problem statement:** Node IDs were bare project-relative paths (and
+  absolute paths before Phase 1), so two projects sharing a relative path
+  collided in one database (MERGE-by-id would fuse them), and IDs were not
+  stable across machines/checkouts.
+- **Implementation summary:**
+  - New `parser/project_identity.py`: key detection with explicit override
+    → normalized git origin remote → root directory name; `INDEX_VERSION
+    = 2`; keys sanitized to never contain `::`.
+  - All node IDs are now `project_key::relative/path.py::Class::method`;
+    `ProjectInfo` model + `Project` Neo4j node (root path, remote URL,
+    index version, last indexed) CONTAINS-ing root packages.
+  - API: `project` field on `POST /graph/parse`; `GET /graph/projects`;
+    `?project=` on `/graph/root` and `/search`; all node routes converted
+    to `:path` with specific routes ordered before the bare route (route
+    matching verified end-to-end for slashed IDs).
+  - CLI: `--project` on `parse_codebase.py`, `parse_deep.py` and
+    `neurocode parse`; scripts persist the Project node.
+  - Incremental updates track the session project key; affected-module
+    matching now uses full scoped-ID prefixes.
+  - Migration: documented in docs/API.md — existing graphs are never
+    auto-deleted; reindex via `POST /graph/parse` per project.
+  - Rename/move semantics documented: IDs are structural; a rename is a
+    delete+create on the next update; no cross-rename identity tracking
+    in 0.x.
+- **Files changed:** `backend/parser/project_identity.py` (new),
+  `backend/parser/project_parser.py`, `backend/parser/streaming_parser.py`,
+  `backend/parser/models.py`, `backend/graph_db/schema.py`,
+  `backend/graph_db/neo4j_client.py`, `backend/api/routes/graph.py`,
+  `backend/api/routes/search.py`, `backend/cli_main.py`,
+  `scripts/parse_codebase.py`, `scripts/parse_deep.py`, docs (API,
+  ARCHITECTURE, CHANGELOG), golden fixture data re-scoped.
+- **Tests added:** `tests/test_project_identity.py` (16 tests: URL
+  normalization, detection precedence, two-checkouts-same-IDs,
+  same-relative-path isolation, route-level project persistence and
+  filters); golden fixtures updated to scoped IDs.
+- **Verification commands & results:**
+  - `pytest`: **138 passed** (122 + 16 new)
+  - `ruff check .` / `mypy .` (strict): clean (52 source files)
+  - Route matching with slashed project keys verified via TestClient
+    (six URL forms all reach their intended handler; 503 = no DB, not a
+    route miss)
+- **Acceptance criteria status:**
+  - Two checkouts, same logical project → equivalent canonical IDs:
+    **verified** (`test_two_checkouts_produce_equivalent_ids`, real git
+    remotes)
+  - Two projects with `src/main.py`-style collisions isolated:
+    **verified** (`test_different_projects_with_same_relative_path_stay_isolated`)
+  - Repeated indexing creates no duplicate entities: MERGE-by-id (IDs
+    deterministic per key); engine-level determinism tests green; DB-level
+    integration check scheduled with the Phase 3 disposable-Neo4j suite
+  - Every node ID fetchable/expandable/searchable/navigable: route
+    matching verified for `:path` IDs; handlers match by exact ID
+  - CLI/API identity consistency: same detection logic, same engine;
+    explicit `project` accepted by both
+- **Remaining limitations:**
+  - The explorer UI does not yet offer a project picker; unscoped
+    `/graph/root` shows all projects' roots mixed (documented; UI work is
+    Phase 12)
+  - Git detection shells out to `git config` (no git dependency in
+    Python); non-git directories fall back to directory name, which is not
+    stable across renames of the checkout directory
+- **Commit SHA:** recorded after commit.
+- **Next milestone:** Phase 3 — persistent incremental indexing.

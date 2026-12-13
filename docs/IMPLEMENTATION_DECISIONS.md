@@ -95,3 +95,21 @@ restart/recovery hook for Phase 3 persistence.
 (would preserve the divergence this phase removes). Deriving the project
 root from cached paths (ambiguous with multiple projects; the explicit
 session root is honest about the Phase 3 persistence gap).
+
+## D-006 — Phase 2: Project key from the git origin remote
+
+**Decision:** The default project key is the normalized `origin` git
+remote URL (`github.com/owner/repo`), with an explicit override and a
+directory-name fallback. All node IDs are prefixed
+`project_key::`. A `Project` node stores identity metadata and CONTAINS
+root packages.
+
+**Rationale:** The git remote is the only identity that is stable across
+machines and checkouts without introducing configuration; the directory
+fallback keeps non-git directories usable; the explicit override covers
+monorepo subdirectories that must be indexed as separate projects.
+
+**Rejected:** Hashing the root path (not stable across machines); a
+mandatory explicit name (breaks zero-config UX); making the key optional
+in IDs (two projects sharing a relative path would MERGE into one node,
+violating isolation).

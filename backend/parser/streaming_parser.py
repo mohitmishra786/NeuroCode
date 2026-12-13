@@ -26,17 +26,18 @@ class StreamingProjectParser(LoggerMixin):
     reference the whole project, not just the current chunk.
     """
 
-    def __init__(self, root_path: Path, chunk_size: int = 100):
+    def __init__(self, root_path: Path, chunk_size: int = 100, project_key: str | None = None):
         """
         Initialize streaming parser.
 
         Args:
             root_path: Root directory of the Python project
             chunk_size: Number of files to process per chunk
+            project_key: Optional explicit project key for ID scoping
         """
         self.root = root_path.resolve()
         self.chunk_size = chunk_size
-        self._base_parser = ProjectParser(self.root)
+        self._base_parser = ProjectParser(self.root, project_key=project_key)
 
         settings = get_settings()
         self._max_workers = settings.parser.max_workers

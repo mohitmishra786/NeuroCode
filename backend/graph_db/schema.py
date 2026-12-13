@@ -13,6 +13,7 @@ from typing import Any
 class NodeLabel(StrEnum):
     """Node labels in the graph."""
 
+    PROJECT = "Project"
     PACKAGE = "Package"
     MODULE = "Module"
     CLASS = "Class"
@@ -77,6 +78,18 @@ class GraphSchema:
 
     # Node type definitions
     NODES: dict[NodeLabel, NodeDefinition] = {
+        NodeLabel.PROJECT: NodeDefinition(
+            label=NodeLabel.PROJECT,
+            description="Indexed project (repository) scoping all its nodes",
+            properties=(
+                PropertyDefinition("id", "string", required=True, unique=True, indexed=True),
+                PropertyDefinition("name", "string", required=True, indexed=True),
+                PropertyDefinition("root_path", "string", required=True, indexed=True),
+                PropertyDefinition("remote_url", "string"),
+                PropertyDefinition("index_version", "int"),
+                PropertyDefinition("last_indexed", "datetime"),
+            ),
+        ),
         NodeLabel.PACKAGE: NodeDefinition(
             label=NodeLabel.PACKAGE,
             description="Python package (directory with __init__.py)",
@@ -262,7 +275,7 @@ class GraphSchema:
         # Full-text search index for names
         statements.append(
             "CREATE FULLTEXT INDEX node_name_search IF NOT EXISTS "
-            "FOR (n:Package|Module|Class|Function|Variable) ON EACH [n.name, n.qualified_name]"
+            "FOR (n:Project|Package|Module|Class|Function|Variable) ON EACH [n.name, n.qualified_name]"
         )
 
         return statements

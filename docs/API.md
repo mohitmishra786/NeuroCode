@@ -37,18 +37,49 @@ Check system health status.
 
 ## Graph Operations
 
+### Project scoping
+
+All node IDs are prefixed with a stable project key:
+`project_key::relative/path.py::Class::method`. The key is the normalized
+git `origin` remote (`github.com/owner/repo`), the root directory name for
+non-git projects, or an explicit value passed as `project` (API) /
+`--project` (CLI). Two checkouts of the same repository therefore produce
+identical IDs, and unrelated projects sharing a relative path stay
+isolated. `INDEX_VERSION` (currently 2) is stored on each Project node.
+
+**Migration:** databases indexed by earlier versions (absolute-path or
+unscoped relative IDs) are not deleted automatically. Re-run
+`POST /graph/parse` for each project to reindex under scoped IDs, or
+`DELETE /graph/clear` first for a clean slate.
+
+**Renames:** renaming a file or moving a symbol changes its ID by design;
+the old node disappears on the next incremental update (both paths
+supplied) or full reindex. Identity is not tracked across renames in 0.x.
+
+### GET /graph/projects
+List all indexed projects.
+
 ### GET /graph/root
-Get all root-level modules.
+Get all root-level modules. Add `?project=<key>` to restrict to one project.
+
+**Parameters:**
+- `project` (query, optional): project key
+
+### GET /graph/root
+Get all root-level modules. Add `?project=<key>` to restrict to one project.
+
+**Parameters:**
+- `project` (query, optional): project key
 
 **Response:**
 ```json
 {
   "nodes": [
     {
-      "id": "uuid",
-      "name": "module_name",
-      "type": "module",
-      "qualified_name": "package.module_name",
+      "id": "github.com/owner/repo::pkg",
+      "name": "pkg",
+      "type": "package",
+      "qualified_name": "pkg",
       "child_count": 5
     }
   ],
@@ -57,10 +88,8 @@ Get all root-level modules.
 ```
 
 ### GET /graph/node/{node_id}
-Get a single node by ID.
-
-**Parameters:**
-- `node_id` (path): Node UUID
+Get a single node by ID. Node IDs may contain path separators; use the
+`:path` form (or percent-encode the ID).
 
 **Response:**
 ```json
@@ -79,7 +108,7 @@ Get a single node by ID.
 Get immediate children of a node.
 
 **Parameters:**
-- `node_id` (path): Parent node UUID
+- `node_id` (path): Parent node ID
 - `limit` (query, optional): Max results (default: 1000)
 
 **Response:**
@@ -185,6 +214,7 @@ Full-text search across nodes.
 - `q` (query, required): Search query
 - `limit` (query, optional): Max results (default: 50)
 - `type_filter` (query, optional): Filter by type
+- `project` (query, optional): Restrict results to one project key
 
 **Response:**
 ```json

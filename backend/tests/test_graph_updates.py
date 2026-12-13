@@ -18,6 +18,7 @@ from utils.config import get_settings
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     monkeypatch.setattr(graph, "_change_detector", ChangeDetector())
     monkeypatch.setattr(graph, "_project_root", None)
+    monkeypatch.setattr(graph, "_project_key", None)
     monkeypatch.setattr(get_settings().api, "allowed_parse_paths", [str(tmp_path)])
     db = MagicMock(spec=Neo4jClient)
     db.bulk_create_relationships.return_value = 1
@@ -29,7 +30,7 @@ async def test_mixed_update(tmp_path: Path, client: MagicMock) -> None:
     for path in (keep, change, remove):
         path.write_text("def original(): pass\n")
     parsed = await graph.parse_codebase(
-        graph.ParseRequest(path=str(tmp_path)), BackgroundTasks(), client
+        graph.ParseRequest(path=str(tmp_path), project="testproj"), BackgroundTasks(), client
     )
     assert parsed.modules_parsed == 3
     client.reset_mock()
@@ -45,8 +46,8 @@ async def test_mixed_update(tmp_path: Path, client: MagicMock) -> None:
     client.clear_module_contents.assert_awaited_once_with(str(change))
     updated = client.bulk_create_nodes.await_args.args[0]
     assert [m.path for m in updated] == [change]
-    # Canonical project-relative IDs (Phase 1 unified parsing).
-    assert updated[0].functions[0].id == "b.py::renamed"
+    # Canonical project-scoped IDs (Phase 1 unified parsing + Phase 2 scoping).
+    assert updated[0].functions[0].id == "testproj::b.py::renamed"
     assert await graph._change_detector.get_module(remove) is None
     assert (await graph.update_changed_files(request, client)).status == "no_changes"
 
@@ -68,7 +69,7 @@ async def test_update_outside_project_is_rejected(
     inside = tmp_path.resolve() / "inside.py"
     inside.write_text("def inside(): pass\n")
     await graph.parse_codebase(
-        graph.ParseRequest(path=str(tmp_path)), BackgroundTasks(), client
+        graph.ParseRequest(path=str(tmp_path), project="testproj"), BackgroundTasks(), client
     )
     # Widen the allowlist so path validation passes but the path still
     # belongs to a different project than the indexed one.
@@ -89,7 +90,7 @@ async def test_failed_update_retries(tmp_path: Path, client: MagicMock) -> None:
     path = tmp_path.resolve() / "new.py"
     path.write_text("def hello(): pass\n")
     await graph.parse_codebase(
-        graph.ParseRequest(path=str(tmp_path)), BackgroundTasks(), client
+        graph.ParseRequest(path=str(tmp_path), project="testproj"), BackgroundTasks(), client
     )
     # Change the file after ingestion so the update has real work to do.
     path.write_text("def hello(): pass\n\n\ndef extra(): pass\n")
@@ -121,7 +122,7 @@ async def test_incremental_matches_full_parse(
     first.write_text("from second import helper\n\n\ndef caller():\n    return helper()\n")
     second.write_text("def helper(): pass\n")
     await graph.parse_codebase(
-        graph.ParseRequest(path=str(tmp_path)), BackgroundTasks(), client
+        graph.ParseRequest(path=str(tmp_path), project="testproj"), BackgroundTasks(), client
     )
 
     second.write_text("def helper(): pass\n\n\ndef extra():\n    return helper()\n")
@@ -133,19 +134,22 @@ async def test_incremental_matches_full_parse(
     edge_set = {
         (r.relationship_type.value, r.source_id, r.target_id) for r in edges
     }
-    assert ("calls", "first.py::caller", "second.py::helper") in edge_set
-    assert ("calls", "second.py::extra", "second.py::helper") in edge_set
+    assert ("calls", "testproj::first.py::caller", "testproj::second.py::helper") in edge_set
+    assert ("calls", "testproj::second.py::extra", "testproj::second.py::helper") in edge_set
 
     # Full re-parse of the same state must agree with the incremental link.
-    full_parser = ProjectParser(tmp_path.resolve())
+    full_parser = ProjectParser(tmp_path.resolve(), project_key="testproj")
     _, _, full_rels = full_parser.parse_project()
     full_set = {
         (r.relationship_type.value, r.source_id, r.target_id) for r in full_rels
     }
-    affected = {"second.py"}
+    affected = {"testproj::second.py"}
     incremental_full_set = {
         e for e in full_set
-        if e[1].partition("::")[0] in affected or e[2].partition("::")[0] in affected
+        if any(
+            e[1] == a or e[1].startswith(a + "::") or e[2] == a or e[2].startswith(a + "::")
+            for a in affected
+        )
     }
     assert edge_set == incremental_full_set
 

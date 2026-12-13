@@ -21,6 +21,7 @@ from parser.models import (
     FunctionInfo,
     ModuleInfo,
     PackageInfo,
+    ProjectInfo,
     Relationship,
     VariableInfo,
 )
@@ -427,6 +428,71 @@ class Neo4jClient(LoggerMixin):
 
     # Node operations
 
+    async def create_project(
+        self, project: ProjectInfo, root_package_ids: list[str] | None = None
+    ) -> str:
+        """
+        Create (or refresh) a Project node and link its root packages.
+
+        Args:
+            project: ProjectInfo describing the indexed repository
+            root_package_ids: IDs of top-level packages to attach via
+                CONTAINS (idempotent MERGE)
+
+        Returns:
+            Node ID
+        """
+        query = """
+        MERGE (proj:Project {id: $id})
+        SET proj.name = $name,
+            proj.root_path = $root_path,
+            proj.remote_url = $remote_url,
+            proj.index_version = $index_version,
+            proj.last_indexed = datetime()
+        WITH proj
+        UNWIND $root_package_ids as pkg_id
+        MATCH (p:Package {id: pkg_id})
+        MERGE (proj)-[:CONTAINS]->(p)
+        RETURN proj.id as id
+        """
+        params = {
+            "id": project.id,
+            "name": project.name,
+            "root_path": str(project.root_path),
+            "remote_url": project.remote_url,
+            "index_version": project.index_version,
+            "root_package_ids": root_package_ids or [],
+        }
+        if not root_package_ids:
+            # UNWIND over an empty list drops the row; re-run without it.
+            query = """
+            MERGE (proj:Project {id: $id})
+            SET proj.name = $name,
+                proj.root_path = $root_path,
+                proj.remote_url = $remote_url,
+                proj.index_version = $index_version,
+                proj.last_indexed = datetime()
+            RETURN proj.id as id
+            """
+        result = await self.execute_query(query, params)
+        return result[0]["id"] if result else project.id
+
+    async def list_projects(self) -> list[dict[str, Any]]:
+        """List all indexed projects."""
+        query = """
+        MATCH (proj:Project)
+        OPTIONAL MATCH (proj)-[:CONTAINS]->(root:Package)
+        RETURN proj.id as id,
+               proj.name as name,
+               proj.root_path as root_path,
+               proj.remote_url as remote_url,
+               proj.index_version as index_version,
+               toString(proj.last_indexed) as last_indexed,
+               count(root) as root_count
+        ORDER BY proj.name
+        """
+        return await self.execute_query(query)
+
     async def create_package(self, package: PackageInfo) -> str:
         """
         Create a package node in the graph.
@@ -733,13 +799,57 @@ class Neo4jClient(LoggerMixin):
 
     # Query operations
 
-    async def get_root_nodes(self) -> list[dict[str, Any]]:
+    async def get_root_nodes(self, project_id: str | None = None) -> list[dict[str, Any]]:
         """
         Get all root-level packages and top-level modules with child counts.
+
+        Args:
+            project_id: Optional project key. When given, only that
+                project's roots are returned (matching on the
+                ``project::`` ID prefix and the Project->CONTAINS links).
 
         Returns:
             List of package/module nodes with metadata
         """
+        if project_id:
+            prefix = f"{project_id}::"
+            query = """
+            // Project-scoped root packages
+            MATCH (proj:Project {id: $project_id})-[:CONTAINS]->(p:Package)
+            OPTIONAL MATCH (p)-[:CONTAINS]->(child)
+            WITH p as node, count(child) as child_count, 'package' as node_type
+            RETURN node.id as id,
+                   node.name as name,
+                   node.path as path,
+                   node.qualified_name as qualified_name,
+                   node.lines_of_code as lines_of_code,
+                   node.docstring as docstring,
+                   child_count,
+                   node_type as type
+
+            UNION ALL
+
+            // Project-scoped orphan modules (not contained in any package)
+            MATCH (m:Module)
+            WHERE NOT EXISTS { (:Package)-[:CONTAINS]->(m) }
+              AND m.id STARTS WITH $prefix
+            OPTIONAL MATCH (m)-[:CONTAINS]->(child)
+            WITH m as node, count(child) as child_count, 'module' as node_type
+            RETURN node.id as id,
+                   node.name as name,
+                   node.path as path,
+                   node.qualified_name as qualified_name,
+                   node.lines_of_code as lines_of_code,
+                   node.docstring as docstring,
+                   child_count,
+                   node_type as type
+
+            ORDER BY type DESC, name
+            """
+            return await self.execute_query(
+                query, {"project_id": project_id, "prefix": prefix}
+            )
+
         query = """
         // Get root packages (packages without a parent package)
         MATCH (p:Package)
@@ -809,6 +919,7 @@ class Neo4jClient(LoggerMixin):
                child.complexity as complexity
         ORDER BY
             CASE
+                WHEN 'Project' IN labels THEN -1
                 WHEN 'Package' IN labels THEN 0
                 WHEN 'Module' IN labels THEN 1
                 WHEN 'Class' IN labels THEN 2
@@ -848,13 +959,17 @@ class Neo4jClient(LoggerMixin):
         """
         return await self.execute_query(query, {"node_id": node_id})
 
-    async def search_nodes(self, query_text: str, limit: int = 50) -> list[dict[str, Any]]:
+    async def search_nodes(
+        self, query_text: str, limit: int = 50, project_id: str | None = None
+    ) -> list[dict[str, Any]]:
         """
         Full-text search across all node names.
 
         Args:
             query_text: Search query
             limit: Maximum results to return
+            project_id: Optional project key; restricts results to nodes
+                whose ID starts with ``project_id::``
 
         Returns:
             List of matching nodes with scores
@@ -862,16 +977,24 @@ class Neo4jClient(LoggerMixin):
         # Escape special characters for Lucene query
         escaped = query_text.replace("~", "\\~").replace("*", "\\*")
 
-        query = """
+        project_filter = ""
+        params: dict[str, Any] = {"search_text": f"{escaped}~", "limit": limit}
+        if project_id:
+            project_filter = "WHERE node.id STARTS WITH $prefix"
+            params["prefix"] = f"{project_id}::"
+
+        query = f"""
         CALL db.index.fulltext.queryNodes('node_name_search', $search_text)
         YIELD node, score
         WITH node, score, labels(node) as labels
+        {project_filter}
         RETURN node.id as id,
                node.name as name,
                node.qualified_name as qualified_name,
                node.line_number as line_number,
                score,
                CASE
+                   WHEN 'Project' IN labels THEN 'project'
                    WHEN 'Module' IN labels THEN 'module'
                    WHEN 'Class' IN labels THEN 'class'
                    WHEN 'Function' IN labels THEN 'function'
@@ -881,7 +1004,7 @@ class Neo4jClient(LoggerMixin):
         ORDER BY score DESC
         LIMIT $limit
         """
-        return await self.execute_query(query, {"search_text": f"{escaped}~", "limit": limit})
+        return await self.execute_query(query, params)
 
     async def get_node_references(self, node_id: str) -> list[dict[str, Any]]:
         """
@@ -1021,6 +1144,7 @@ class Neo4jClient(LoggerMixin):
             id: child.id,
             name: child.name,
             type: CASE
+                WHEN 'Project' IN labels(child) THEN 'Project'
                 WHEN 'Package' IN labels(child) THEN 'Package'
                 WHEN 'Module' IN labels(child) THEN 'Module'
                 WHEN 'Class' IN labels(child) THEN 'Class'
@@ -1043,6 +1167,7 @@ class Neo4jClient(LoggerMixin):
             target_id: target.id,
             target_name: target.name,
             target_type: CASE
+                WHEN 'Project' IN labels(target) THEN 'Project'
                 WHEN 'Package' IN labels(target) THEN 'Package'
                 WHEN 'Module' IN labels(target) THEN 'Module'
                 WHEN 'Class' IN labels(target) THEN 'Class'
@@ -1185,6 +1310,7 @@ class Neo4jClient(LoggerMixin):
                    node.docstring as docstring,
                    child_count,
                    CASE
+                       WHEN 'Project' IN labels THEN 'project'
                        WHEN 'Package' IN labels THEN 'package'
                        WHEN 'Module' IN labels THEN 'module'
                        WHEN 'Class' IN labels THEN 'class'

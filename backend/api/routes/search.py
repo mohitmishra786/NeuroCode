@@ -25,6 +25,7 @@ class SearchQuery(BaseModel):
     query: str
     limit: int = 50
     type_filter: str | None = None
+    project: str | None = None
 
     @field_validator("query")
     @classmethod
@@ -97,11 +98,13 @@ async def _run_search(
 
     try:
         escaped_query = request.query.replace("~", "\\~").replace("*", "\\*")
-        results = await client.search_nodes(escaped_query, limit=request.limit * 2)
+        results = await client.search_nodes(
+            escaped_query, limit=request.limit * 2, project_id=request.project
+        )
 
         if request.type_filter:
             type_filter = request.type_filter.lower()
-            valid_types = {"module", "class", "function", "variable", "package"}
+            valid_types = {"module", "class", "function", "variable", "package", "project"}
             if type_filter not in valid_types:
                 raise HTTPException(
                     status_code=400,
@@ -144,13 +147,16 @@ async def search_nodes_get(
     q: str = Query(..., description="Search query"),
     limit: int = Query(default=50, ge=1, le=200),
     type_filter: str | None = Query(default=None),
+    project: str | None = Query(
+        default=None, description="Restrict results to one indexed project key"
+    ),
     client: Neo4jClient = Depends(require_neo4j_client),
 ) -> SearchResponse:
     """
     Full-text search (GET). Query param ``q`` matches docs and frontend conventions.
     """
     try:
-        request = SearchQuery(query=q, limit=limit, type_filter=type_filter)
+        request = SearchQuery(query=q, limit=limit, type_filter=type_filter, project=project)
     except ValidationError as e:
         raise HTTPException(status_code=422, detail=e.errors()) from e
     return await _run_search(request, client)

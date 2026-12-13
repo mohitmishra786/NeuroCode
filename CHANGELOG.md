@@ -10,6 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Project-scoped graph identities: all node IDs are prefixed with a stable
+  project key (normalized git origin remote, directory name, or explicit
+  `--project` / `project` value); two checkouts of one repository produce
+  identical IDs and unrelated projects stay isolated in one database
+- `Project` nodes recording root path, remote URL, index version
+  (`INDEX_VERSION = 2`) and last-indexed timestamp; `GET /graph/projects`
+  endpoint; `?project=` filters on `/graph/root` and `/search`
+- `--project` option on the CLI parse scripts and `project` field on
+  `POST /graph/parse`
 - Canonical parser golden fixtures (`backend/tests/fixtures/canonical_pkg`)
   with a hand-derived expected graph covering relative imports (levels 1-3),
   aliases, re-exports, identical filenames, shadowing, constructors,
@@ -26,8 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming parser and the tree endpoint now all use the canonical
   `ProjectParser` pipeline; `TreeSitterParser` + `RelationshipExtractor`
   are no longer used for graph ingestion
-- Node IDs are project-relative paths everywhere (previously the API path
-  used absolute filesystem paths); reindex existing databases
+- Node IDs are project-scoped relative paths everywhere (previously the
+  API path used absolute filesystem paths); reindex existing databases
+  (never auto-deleted; see docs/API.md migration note)
+- All node routes accept IDs containing path separators (`:path`
+  converters, ordered so specific routes match first)
 - `__init__.py` modules are child modules of their package; imports of a
   package name target the Package node
 - Nested classes/functions get full scope-path IDs and correct parents

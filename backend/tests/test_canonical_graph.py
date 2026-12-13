@@ -42,6 +42,8 @@ from parser.models import (
 from parser.project_parser import ProjectParser
 
 FIXTURE_ROOT = Path(__file__).parent / "fixtures" / "canonical_pkg"
+# Explicit project key keeps expected IDs deterministic in the fixture data.
+PROJECT_KEY = "canonical"
 EXPECTED_PATH = Path(__file__).parent / "fixtures" / "canonical_expected_graph.json"
 
 # (parser, (packages, modules, relationships)) tuple produced by the
@@ -53,15 +55,15 @@ ParsedTuple = tuple[
 
 # Source locations pinned by hand from canonical_pkg/app/models.py
 MODELS_LOCATIONS = {
-    "canonical_pkg/app/models.py::User": 4,
-    "canonical_pkg/app/models.py::User::__init__": 7,
-    "canonical_pkg/app/models.py::User::display_name": 10,
-    "canonical_pkg/app/models.py::Admin": 14,
-    "canonical_pkg/app/models.py::Admin::can_manage": 17,
-    "canonical_pkg/app/models.py::Outer": 21,
-    "canonical_pkg/app/models.py::Outer::Inner": 24,
-    "canonical_pkg/app/models.py::Outer::Inner::run": 25,
-    "canonical_pkg/app/models.py::Outer::helper": 28,
+    "canonical::canonical_pkg/app/models.py::User": 4,
+    "canonical::canonical_pkg/app/models.py::User::__init__": 7,
+    "canonical::canonical_pkg/app/models.py::User::display_name": 10,
+    "canonical::canonical_pkg/app/models.py::Admin": 14,
+    "canonical::canonical_pkg/app/models.py::Admin::can_manage": 17,
+    "canonical::canonical_pkg/app/models.py::Outer": 21,
+    "canonical::canonical_pkg/app/models.py::Outer::Inner": 24,
+    "canonical::canonical_pkg/app/models.py::Outer::Inner::run": 25,
+    "canonical::canonical_pkg/app/models.py::Outer::helper": 28,
 }
 
 
@@ -74,7 +76,7 @@ def expected() -> dict[str, Any]:
 
 @pytest.fixture(scope="module")
 def parsed(expected: dict[str, Any]) -> ParsedTuple:
-    parser = ProjectParser(FIXTURE_ROOT)
+    parser = ProjectParser(FIXTURE_ROOT, project_key=PROJECT_KEY)
     result = parser.parse_project()
     return parser, result
 
@@ -192,51 +194,51 @@ class TestEdges:
         """worker.work -> cache.save; tasks.work -> persistence.save."""
         _, (_, _, relationships) = parsed
         edges = _edge_set(relationships)
-        assert ("calls", "canonical_pkg/app/workers/worker.py::work",
-                "canonical_pkg/store/cache.py::save") in edges
-        assert ("calls", "canonical_pkg/app/tasks.py::work",
-                "canonical_pkg/store/persistence.py::save") in edges
+        assert ("calls", "canonical::canonical_pkg/app/workers/worker.py::work",
+                "canonical::canonical_pkg/store/cache.py::save") in edges
+        assert ("calls", "canonical::canonical_pkg/app/tasks.py::work",
+                "canonical::canonical_pkg/store/persistence.py::save") in edges
         # The two saves must never be conflated.
-        assert ("calls", "canonical_pkg/app/workers/worker.py::work",
-                "canonical_pkg/store/persistence.py::save") not in edges
-        assert ("calls", "canonical_pkg/app/tasks.py::work",
-                "canonical_pkg/store/cache.py::save") not in edges
+        assert ("calls", "canonical::canonical_pkg/app/workers/worker.py::work",
+                "canonical::canonical_pkg/store/persistence.py::save") not in edges
+        assert ("calls", "canonical::canonical_pkg/app/tasks.py::work",
+                "canonical::canonical_pkg/store/cache.py::save") not in edges
 
     def test_local_definition_shadows_import(self, parsed: ParsedTuple) -> None:
         _, (_, _, relationships) = parsed
         edges = _edge_set(relationships)
-        assert ("calls", "canonical_pkg/app/shadow.py::run",
-                "canonical_pkg/app/shadow.py::save") in edges
-        assert ("calls", "canonical_pkg/app/shadow.py::run",
-                "canonical_pkg/store/persistence.py::save") not in edges
+        assert ("calls", "canonical::canonical_pkg/app/shadow.py::run",
+                "canonical::canonical_pkg/app/shadow.py::save") in edges
+        assert ("calls", "canonical::canonical_pkg/app/shadow.py::run",
+                "canonical::canonical_pkg/store/persistence.py::save") not in edges
 
     def test_imported_class_constructor_calls(self, parsed: ParsedTuple) -> None:
         _, (_, _, relationships) = parsed
         edges = _edge_set(relationships)
-        assert ("calls", "canonical_pkg/app/services.py::Service::register",
-                "canonical_pkg/app/models.py::User") in edges
-        assert ("calls", "canonical_pkg/app/services.py::report",
-                "canonical_pkg/app/services.py::Service") in edges
+        assert ("calls", "canonical::canonical_pkg/app/services.py::Service::register",
+                "canonical::canonical_pkg/app/models.py::User") in edges
+        assert ("calls", "canonical::canonical_pkg/app/services.py::report",
+                "canonical::canonical_pkg/app/services.py::Service") in edges
 
     def test_self_method_call(self, parsed: ParsedTuple) -> None:
         _, (_, _, relationships) = parsed
         edges = _edge_set(relationships)
-        assert ("calls", "canonical_pkg/app/services.py::Service::register",
-                "canonical_pkg/app/services.py::Service::publish") in edges
+        assert ("calls", "canonical::canonical_pkg/app/services.py::Service::register",
+                "canonical::canonical_pkg/app/services.py::Service::publish") in edges
 
     def test_nested_function_call_resolves(self, parsed: ParsedTuple) -> None:
         _, (_, _, relationships) = parsed
         edges = _edge_set(relationships)
-        assert ("calls", "canonical_pkg/app/features.py::Registry::outer",
-                "canonical_pkg/app/features.py::Registry::outer::inner") in edges
+        assert ("calls", "canonical::canonical_pkg/app/features.py::Registry::outer",
+                "canonical::canonical_pkg/app/features.py::Registry::outer::inner") in edges
 
     def test_circular_calls_resolve(self, parsed: ParsedTuple) -> None:
         _, (_, _, relationships) = parsed
         edges = _edge_set(relationships)
-        assert ("calls", "canonical_pkg/app/circular_a.py::start",
-                "canonical_pkg/app/circular_b.py::finish") in edges
-        assert ("calls", "canonical_pkg/app/circular_b.py::finish",
-                "canonical_pkg/app/circular_a.py::start") in edges
+        assert ("calls", "canonical::canonical_pkg/app/circular_a.py::start",
+                "canonical::canonical_pkg/app/circular_b.py::finish") in edges
+        assert ("calls", "canonical::canonical_pkg/app/circular_b.py::finish",
+                "canonical::canonical_pkg/app/circular_a.py::start") in edges
 
     def test_wildcard_import_has_no_symbol_edges(self, parsed: ParsedTuple) -> None:
         _, (_, _, relationships) = parsed
@@ -244,17 +246,17 @@ class TestEdges:
             (r.source_id, r.target_id)
             for r in relationships
             if r.relationship_type.value == "imports"
-            and r.source_id == "canonical_pkg/app/wildcard.py"
+            and r.source_id == "canonical::canonical_pkg/app/wildcard.py"
         }
         assert wildcard_imports == {
-            ("canonical_pkg/app/wildcard.py", "canonical_pkg/store/persistence.py")
+            ("canonical::canonical_pkg/app/wildcard.py", "canonical::canonical_pkg/store/persistence.py")
         }
 
     def test_inheritance(self, parsed: ParsedTuple) -> None:
         _, (_, _, relationships) = parsed
         edges = _edge_set(relationships)
-        assert ("inherits", "canonical_pkg/app/models.py::Admin",
-                "canonical_pkg/app/models.py::User") in edges
+        assert ("inherits", "canonical::canonical_pkg/app/models.py::Admin",
+                "canonical::canonical_pkg/app/models.py::User") in edges
 
     def test_source_locations_preserved(self, parsed: ParsedTuple) -> None:
         parser, (_, modules, _) = parsed
@@ -316,14 +318,14 @@ class TestUnresolved:
 class TestRobustness:
     def test_syntax_error_file_is_indexed_without_crash(self, parsed: ParsedTuple) -> None:
         _, (_, modules, _) = parsed
-        broken = [m for m in modules if m.id == "canonical_pkg/app/broken.py"]
+        broken = [m for m in modules if m.id == "canonical::canonical_pkg/app/broken.py"]
         assert len(broken) == 1
         assert broken[0].functions == [] and broken[0].classes == []
 
     def test_deterministic_output(self, expected: dict[str, Any]) -> None:
-        parser1 = ProjectParser(FIXTURE_ROOT)
+        parser1 = ProjectParser(FIXTURE_ROOT, project_key=PROJECT_KEY)
         result1 = parser1.parse_project()
-        parser2 = ProjectParser(FIXTURE_ROOT)
+        parser2 = ProjectParser(FIXTURE_ROOT, project_key=PROJECT_KEY)
         result2 = parser2.parse_project()
         edges1 = sorted(_edge_set(result1[2]))
         edges2 = sorted(_edge_set(result2[2]))
@@ -339,14 +341,14 @@ class TestRobustness:
             "from parens_pkg.impl import (one, two)\n"
             "def run(): return one() + two()\n"
         )
-        parser = ProjectParser(tmp_path)
+        parser = ProjectParser(tmp_path, project_key="parens")
         _, modules, relationships = parser.parse_project()
         edges = _edge_set(relationships)
-        assert ("imports", "parens_pkg/main.py", "parens_pkg/impl.py") in edges
-        assert ("imports", "parens_pkg/main.py", "parens_pkg/impl.py::one") in edges
-        assert ("imports", "parens_pkg/main.py", "parens_pkg/impl.py::two") in edges
-        assert ("calls", "parens_pkg/main.py::run", "parens_pkg/impl.py::one") in edges
-        assert ("calls", "parens_pkg/main.py::run", "parens_pkg/impl.py::two") in edges
+        assert ("imports", "parens::parens_pkg/main.py", "parens::parens_pkg/impl.py") in edges
+        assert ("imports", "parens::parens_pkg/main.py", "parens::parens_pkg/impl.py::one") in edges
+        assert ("imports", "parens::parens_pkg/main.py", "parens::parens_pkg/impl.py::two") in edges
+        assert ("calls", "parens::parens_pkg/main.py::run", "parens::parens_pkg/impl.py::one") in edges
+        assert ("calls", "parens::parens_pkg/main.py::run", "parens::parens_pkg/impl.py::two") in edges
 
     def test_encoding_declaration_file(self, tmp_path: Path) -> None:
         pkg = tmp_path / "encoded_pkg"
@@ -357,20 +359,20 @@ class TestRobustness:
             b"TITLE = 'caf\xe9'\n"
             b"def get_title(): return TITLE\n"
         )
-        parser = ProjectParser(tmp_path)
+        parser = ProjectParser(tmp_path, project_key="encoded")
         _, modules, relationships = parser.parse_project()
-        module = next(m for m in modules if m.id == "encoded_pkg/data.py")
+        module = next(m for m in modules if m.id == "encoded::encoded_pkg/data.py")
         assert any(v.name == "TITLE" for v in module.variables)
         assert any(f.name == "get_title" for f in module.functions)
 
     def test_identical_filenames_stay_distinct(self, parsed: ParsedTuple) -> None:
         _, (_, modules, _) = parsed
         ids = {m.id for m in modules}
-        assert "canonical_pkg/app/workers/worker.py" in ids
-        assert "canonical_pkg/app/tasks.py" in ids
+        assert "canonical::canonical_pkg/app/workers/worker.py" in ids
+        assert "canonical::canonical_pkg/app/tasks.py" in ids
         funcs = {m.id: [f.name for f in m.functions] for m in modules}
-        assert "work" in funcs["canonical_pkg/app/workers/worker.py"]
-        assert "work" in funcs["canonical_pkg/app/tasks.py"]
+        assert "work" in funcs["canonical::canonical_pkg/app/workers/worker.py"]
+        assert "work" in funcs["canonical::canonical_pkg/app/tasks.py"]
 
 
 # ---------------------------------------------------------------------------
@@ -382,7 +384,7 @@ class TestStreamingEquivalence:
         """Chunked streaming must resolve references across chunk boundaries."""
         from parser.streaming_parser import StreamingProjectParser
 
-        streamer = StreamingProjectParser(FIXTURE_ROOT, chunk_size=3)
+        streamer = StreamingProjectParser(FIXTURE_ROOT, chunk_size=3, project_key=PROJECT_KEY)
         for _ in streamer.parse_project_streaming():
             pass
         _pkgs, modules, relationships, errors = streamer.get_final_results()
@@ -395,7 +397,7 @@ class TestStreamingEquivalence:
         """Parallel chunked parsing equals the single-shot canonical parse."""
         from parser.streaming_parser import StreamingProjectParser
 
-        streamer = StreamingProjectParser(FIXTURE_ROOT, chunk_size=4)
+        streamer = StreamingProjectParser(FIXTURE_ROOT, chunk_size=4, project_key=PROJECT_KEY)
         _pkgs, modules, relationships, errors = await streamer.parse_project_parallel()
 
         assert errors == []
@@ -404,13 +406,13 @@ class TestStreamingEquivalence:
 
     def test_ingest_matches_full_parse(self) -> None:
         """Linking pre-parsed modules equals parsing from scratch."""
-        parser1 = ProjectParser(FIXTURE_ROOT)
+        parser1 = ProjectParser(FIXTURE_ROOT, project_key=PROJECT_KEY)
         result1 = parser1.parse_project()
         edges1 = _edge_set(result1[2])
 
         # Re-parse each file separately, then ingest the modules into a
         # fresh parser (the incremental indexing path).
-        parser2 = ProjectParser(FIXTURE_ROOT)
+        parser2 = ProjectParser(FIXTURE_ROOT, project_key=PROJECT_KEY)
         files = sorted(parser2.discover_files())
         modules = [parser2.parse_source(f) for f in files]
         _pkgs, _mods, relationships = parser2.ingest(modules)

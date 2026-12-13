@@ -15,6 +15,7 @@ from typing import Any
 class NodeType(StrEnum):
     """Types of nodes in the code graph."""
 
+    PROJECT = "project"
     PACKAGE = "package"
     MODULE = "module"
     CLASS = "class"
@@ -305,6 +306,30 @@ class ClassInfo:
             "start_byte": self.location.start_byte if self.location else None,
             "end_byte": self.location.end_byte if self.location else None,
         }
+
+@dataclass(slots=True)
+class ProjectInfo:
+    """Indexed project (repository) identity for graph scoping."""
+
+    id: str  # Stable project key used to prefix all node IDs
+    name: str  # Display name (directory or repository name)
+    root_path: Path = field(default_factory=Path)
+    remote_url: str | None = None  # Git remote, when detected
+    index_version: int = 0  # Parser/index schema version
+    last_indexed: str = ""  # ISO timestamp of last successful indexing
+
+    @property
+    def as_dict(self) -> dict[str, Any]:
+        """Convert to dictionary for serialization."""
+        return {
+            "id": self.id,
+            "name": self.name,
+            "root_path": str(self.root_path),
+            "remote_url": self.remote_url,
+            "index_version": self.index_version,
+            "last_indexed": self.last_indexed,
+        }
+
 
 @dataclass(slots=True)
 class PackageInfo:

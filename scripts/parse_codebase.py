@@ -33,6 +33,7 @@ async def parse_codebase(
     root_path: Path,
     clear_existing: bool = False,
     exclude_tests: bool = False,
+    project_key: str | None = None,
 ) -> dict:
     """
     Parse a Python codebase and store in Neo4j.
@@ -41,6 +42,7 @@ async def parse_codebase(
         root_path: Path to the Python project
         clear_existing: Whether to clear existing graph data
         exclude_tests: Skip files/directories that look like tests
+        project_key: Optional explicit project key for ID scoping
 
     Returns:
         Dictionary with parsing statistics
@@ -49,7 +51,7 @@ async def parse_codebase(
 
     logger.info("starting_canonical_parse", path=str(root_path))
 
-    parser = ProjectParser(root_path)
+    parser = ProjectParser(root_path, project_key=project_key)
 
     files: list[Path] | None = None
     if exclude_tests:
@@ -93,6 +95,10 @@ async def parse_codebase(
             await client.clear_database()
 
         await client.initialize_schema()
+
+        logger.info("storing_project", project=parser.project_key)
+        root_package_ids = [p.id for p in packages if not p.parent_id]
+        await client.create_project(parser.project, root_package_ids=root_package_ids)
 
         logger.info("storing_packages", count=len(packages))
         packages_created = await client.bulk_create_packages(packages)
@@ -145,6 +151,12 @@ def main() -> None:
         default=False,
         help="Exclude test directories from parsing",
     )
+    parser.add_argument(
+        "--project",
+        type=str,
+        default=None,
+        help="Explicit project key for ID scoping (defaults to the git origin remote, or the directory name)",
+    )
 
     args = parser.parse_args()
 
@@ -161,6 +173,7 @@ def main() -> None:
             args.path,
             clear_existing=args.clear,
             exclude_tests=args.exclude_tests,
+            project_key=args.project,
         ))
 
         if "error" in result:

@@ -252,8 +252,18 @@ python scripts/parse_deep.py /path/to/project   # identical pipeline
 python scripts/parse_codebase.py /path/to/project \
     --clear              # Clear existing data first
     --exclude-tests      # Skip test files
+    --project my-key     # Explicit project key for ID scoping
 ```
 
 Note: `--max-depth` and `--include-variables` were removed; the canonical
 pipeline always produces the complete graph so CLI and API results are
 identical.
+
+### Node identity
+
+IDs are project-scoped and stable across machines and checkouts:
+`project_key::relative/path.py::Class::method`. The project key is the
+normalized git origin remote, the root directory name, or an explicit
+`--project` / `project` value. A `Project` node in Neo4j records the key,
+root path, remote URL, index version and last-indexed timestamp, and
+CONTAINS the project's root packages.

@@ -33,14 +33,15 @@ security = HTTPBearer(auto_error=False)
 _change_detector = ChangeDetector()
 _mutation_lock = asyncio.Lock()
 
-# Root of the project indexed in this process. Incremental updates link
-# against this root. Persisted across restarts in Phase 3.
+# Root and identity of the project indexed in this process. Incremental
+# updates link against this root. Persisted across restarts in Phase 3.
 _project_root: Path | None = None
+_project_key: str | None = None
 
 
-def _canonical_parse_fn(root: Path) -> Callable[[Path], ModuleInfo]:
+def _canonical_parse_fn(root: Path, project_key: str) -> Callable[[Path], ModuleInfo]:
     """Build a single-file parser producing canonical modules for ``root``."""
-    project_parser = ProjectParser(root)
+    project_parser = ProjectParser(root, project_key=project_key)
     return project_parser.parse_source
 
 
@@ -75,6 +76,17 @@ class ChildrenResponse(BaseModel):
     parent_id: str
     children: list[NodeResponse]
     total: int
+
+
+class PaginatedChildrenResponse(BaseModel):
+    """Response model for paginated node children."""
+
+    parent_id: str
+    children: list[NodeResponse]
+    total: int
+    has_more: bool
+    offset: int
+    limit: int
 
 
 class AncestorsResponse(BaseModel):
@@ -116,6 +128,14 @@ class ParseRequest(BaseModel):
         return validate_parse_directory(v)
 
     recursive: bool = Field(default=True, description="Parse subdirectories recursively")
+
+    project: str | None = Field(
+        default=None,
+        description=(
+            "Explicit project key for ID scoping. Defaults to the normalized "
+            "git origin remote, or the root directory name."
+        ),
+    )
 
 
 class ParseResponse(BaseModel):
@@ -166,15 +186,63 @@ get_client = require_neo4j_client
 
 
 
+class ProjectResponse(BaseModel):
+    """Response model for an indexed project."""
+
+    id: str
+    name: str
+    root_path: str
+    remote_url: str | None = None
+    index_version: int | None = None
+    last_indexed: str | None = None
+    root_count: int = 0
+
+
+class ProjectsResponse(BaseModel):
+    """Response model for the project list."""
+
+    projects: list[ProjectResponse]
+    total: int
+
+
+@router.get("/projects", response_model=ProjectsResponse)
+async def list_projects(
+    client: Neo4jClient = Depends(get_client),
+) -> ProjectsResponse:
+    """List all indexed projects (repositories) in the database."""
+    try:
+        results = await client.list_projects()
+        projects = [
+            ProjectResponse(
+                id=r["id"],
+                name=r["name"],
+                root_path=r.get("root_path", ""),
+                remote_url=r.get("remote_url"),
+                index_version=r.get("index_version"),
+                last_indexed=r.get("last_indexed"),
+                root_count=r.get("root_count", 0),
+            )
+            for r in results
+        ]
+        return ProjectsResponse(projects=projects, total=len(projects))
+    except Exception as e:
+        logger.error("list_projects_failed", error=str(e))
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @router.get("/root", response_model=RootNodesResponse)
 async def get_root_nodes(
+    project: str | None = Query(
+        default=None, description="Restrict roots to one indexed project key"
+    ),
     client: Neo4jClient = Depends(get_client),
 ) -> RootNodesResponse:
     """
     Get root-level packages and modules for tree visualization.
 
     Returns all top-level nodes that have no parent container,
-    used as entry points for the code navigation tree.
+    used as entry points for the code navigation tree. With ``project``,
+    only that project's roots are returned.
 
     Returns:
         RootNodesResponse containing root nodes and total count
@@ -182,10 +250,10 @@ async def get_root_nodes(
     Raises:
         HTTPException: If database connection is unavailable
     """
-    logger.debug("fetching_root_nodes")
+    logger.debug("fetching_root_nodes", project=project)
 
     try:
-        results = await client.get_root_nodes()
+        results = await client.get_root_nodes(project_id=project)
         nodes = [
             NodeResponse(
                 id=r["id"],
@@ -332,7 +400,8 @@ async def expand_node(
         
         node_data = result["node"]
         labels = node_data.get("labels", [])
-        node_type = "package" if "Package" in labels else \
+        node_type = "project" if "Project" in labels else \
+                    "package" if "Package" in labels else \
                     "module" if "Module" in labels else \
                     "class" if "Class" in labels else \
                     "function" if "Function" in labels else \
@@ -383,116 +452,7 @@ async def expand_node(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/node/{node_id}", response_model=NodeResponse)
-async def get_node(
-    node_id: str,
-    client: Neo4jClient = Depends(get_client),
-) -> NodeResponse:
-    """
-    Get a single node by ID.
-
-    Returns full node details.
-    Target latency: <50ms
-    """
-    logger.debug("fetching_node", node_id=node_id)
-
-    try:
-        result = await client.get_node_by_id(node_id)
-        if not result:
-            raise HTTPException(status_code=404, detail="Node not found")
-
-        labels = result.get("labels", [])
-        node_type = "unknown"
-        if "Package" in labels:
-            node_type = "package"
-        elif "Module" in labels:
-            node_type = "module"
-        elif "Class" in labels:
-            node_type = "class"
-        elif "Function" in labels:
-            node_type = "function"
-        elif "Variable" in labels:
-            node_type = "variable"
-
-        return NodeResponse(
-            id=result["id"],
-            name=result.get("name", ""),
-            type=node_type,
-            qualified_name=result.get("qualified_name"),
-            line_number=result.get("line_number"),
-            docstring=result.get("docstring"),
-            child_count=result.get("child_count", 0),
-            is_async=result.get("is_async"),
-            is_method=result.get("is_method"),
-            is_abstract=result.get("is_abstract"),
-            complexity=result.get("complexity"),
-            return_type=result.get("return_type"),
-            type_hint=result.get("type_hint"),
-        )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error("get_node_failed", node_id=node_id, error=str(e))
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-class PaginatedChildrenResponse(BaseModel):
-    """Response model for paginated node children."""
-
-    parent_id: str
-    children: list[NodeResponse]
-    total: int
-    has_more: bool
-    offset: int
-    limit: int
-
-
-@router.get("/node/{node_id}/children", response_model=ChildrenResponse)
-async def get_node_children(
-    node_id: str,
-    limit: int = Query(default=1000, ge=1, le=5000),
-    client: Neo4jClient = Depends(get_client),
-) -> ChildrenResponse:
-    """
-    Get immediate children of a node.
-
-    Returns children ordered by type (classes first, then functions, then variables)
-    and by line number within each type.
-    Target latency: <50ms
-    """
-    logger.debug("fetching_children", node_id=node_id, limit=limit)
-
-    try:
-        results = await client.get_node_children(node_id)
-        children = [
-            NodeResponse(
-                id=r["id"],
-                name=r["name"],
-                type=r["type"],
-                qualified_name=r.get("qualified_name"),
-                line_number=r.get("line_number"),
-                docstring=r.get("docstring"),
-                child_count=r.get("child_count", 0),
-                is_async=r.get("is_async"),
-                is_method=r.get("is_method"),
-                is_abstract=r.get("is_abstract"),
-                complexity=r.get("complexity"),
-            )
-            for r in results[:limit]
-        ]
-        return ChildrenResponse(
-            parent_id=node_id,
-            children=children,
-            total=len(children),
-        )
-
-    except Exception as e:
-        logger.error("get_children_failed", node_id=node_id, error=str(e))
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.get("/node/{node_id}/children/paginated", response_model=PaginatedChildrenResponse)
+@router.get("/node/{node_id:path}/children/paginated", response_model=PaginatedChildrenResponse)
 async def get_node_children_paginated(
     node_id: str,
     limit: int = Query(default=50, ge=1, le=200),
@@ -540,7 +500,7 @@ async def get_node_children_paginated(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/node/{node_id}/ancestors", response_model=AncestorsResponse)
+@router.get("/node/{node_id:path}/ancestors", response_model=AncestorsResponse)
 async def get_node_ancestors(
     node_id: str,
     client: Neo4jClient = Depends(get_client),
@@ -571,7 +531,7 @@ async def get_node_ancestors(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/node/{node_id}/references", response_model=ReferencesResponse)
+@router.get("/node/{node_id:path}/references", response_model=ReferencesResponse)
 async def get_node_references(
     node_id: str,
     client: Neo4jClient = Depends(get_client),
@@ -609,6 +569,109 @@ async def get_node_references(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.get("/node/{node_id:path}/children", response_model=ChildrenResponse)
+async def get_node_children(
+    node_id: str,
+    limit: int = Query(default=1000, ge=1, le=5000),
+    client: Neo4jClient = Depends(get_client),
+) -> ChildrenResponse:
+    """
+    Get immediate children of a node.
+
+    Returns children ordered by type (classes first, then functions, then variables)
+    and by line number within each type.
+    Target latency: <50ms
+    """
+    logger.debug("fetching_children", node_id=node_id, limit=limit)
+
+    try:
+        results = await client.get_node_children(node_id)
+        children = [
+            NodeResponse(
+                id=r["id"],
+                name=r["name"],
+                type=r["type"],
+                qualified_name=r.get("qualified_name"),
+                line_number=r.get("line_number"),
+                docstring=r.get("docstring"),
+                child_count=r.get("child_count", 0),
+                is_async=r.get("is_async"),
+                is_method=r.get("is_method"),
+                is_abstract=r.get("is_abstract"),
+                complexity=r.get("complexity"),
+            )
+            for r in results[:limit]
+        ]
+        return ChildrenResponse(
+            parent_id=node_id,
+            children=children,
+            total=len(children),
+        )
+
+    except Exception as e:
+        logger.error("get_children_failed", node_id=node_id, error=str(e))
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+
+
+
+@router.get("/node/{node_id:path}", response_model=NodeResponse)
+async def get_node(
+    node_id: str,
+    client: Neo4jClient = Depends(get_client),
+) -> NodeResponse:
+    """
+    Get a single node by ID.
+
+    Returns full node details.
+    Target latency: <50ms
+    """
+    logger.debug("fetching_node", node_id=node_id)
+
+    try:
+        result = await client.get_node_by_id(node_id)
+        if not result:
+            raise HTTPException(status_code=404, detail="Node not found")
+
+        labels = result.get("labels", [])
+        node_type = "unknown"
+        if "Project" in labels:
+            node_type = "project"
+        elif "Package" in labels:
+            node_type = "package"
+        elif "Module" in labels:
+            node_type = "module"
+        elif "Class" in labels:
+            node_type = "class"
+        elif "Function" in labels:
+            node_type = "function"
+        elif "Variable" in labels:
+            node_type = "variable"
+
+        return NodeResponse(
+            id=result["id"],
+            name=result.get("name", ""),
+            type=node_type,
+            qualified_name=result.get("qualified_name"),
+            line_number=result.get("line_number"),
+            docstring=result.get("docstring"),
+            child_count=result.get("child_count", 0),
+            is_async=result.get("is_async"),
+            is_method=result.get("is_method"),
+            is_abstract=result.get("is_abstract"),
+            complexity=result.get("complexity"),
+            return_type=result.get("return_type"),
+            type_hint=result.get("type_hint"),
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("get_node_failed", node_id=node_id, error=str(e))
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @router.post("/parse", response_model=ParseResponse)
 async def parse_codebase(
     request: ParseRequest,
@@ -635,7 +698,7 @@ async def parse_codebase(
         raise HTTPException(status_code=400, detail="Path must be a directory")
 
     # Canonical pipeline: discovery, parsing, registration, linking.
-    project_parser = ProjectParser(codebase_path)
+    project_parser = ProjectParser(codebase_path, project_key=request.project)
     packages, modules, relationships = await asyncio.to_thread(
         project_parser.parse_project
     )
@@ -657,13 +720,20 @@ async def parse_codebase(
     # Store in Neo4j
     try:
         async with _mutation_lock:
+            root_package_ids = [p.id for p in packages if not p.parent_id]
+            await client.create_project(
+                project_parser.project, root_package_ids=root_package_ids
+            )
             await client.bulk_create_packages(packages)
             nodes_created = await client.bulk_create_nodes(modules)
             rels_created = await client.bulk_create_relationships(relationships)
 
-            global _project_root
+            global _project_root, _project_key
             _project_root = project_parser.root
-            _change_detector.set_parse_fn(_canonical_parse_fn(_project_root))
+            _project_key = project_parser.project_key
+            _change_detector.set_parse_fn(
+                _canonical_parse_fn(_project_root, _project_key)
+            )
             await _change_detector.initialize_from_modules(modules)
 
         logger.info(
@@ -672,6 +742,7 @@ async def parse_codebase(
             packages=len(packages),
             nodes=nodes_created,
             relationships=rels_created,
+            project=_project_key,
         )
 
         return ParseResponse(
@@ -711,14 +782,15 @@ async def update_changed_files(
 
 
 async def _apply_updates(paths: list[Path], client: Neo4jClient) -> UpdateResponse:
-    global _project_root
+    global _project_root, _project_key
 
-    if _project_root is None:
+    if _project_root is None or _project_key is None:
         raise HTTPException(
             status_code=400,
             detail="No project indexed in this session; POST /graph/parse first",
         )
     root = _project_root
+    project_key = _project_key
 
     for path in paths:
         try:
@@ -731,7 +803,7 @@ async def _apply_updates(paths: list[Path], client: Neo4jClient) -> UpdateRespon
 
     # Stage changes separately so failed writes remain retryable.
     modules = {m.path: m for m in await _change_detector.get_all_modules()}
-    staged = ChangeDetector(parse_fn=_canonical_parse_fn(root))
+    staged = ChangeDetector(parse_fn=_canonical_parse_fn(root, project_key))
     await staged.initialize_from_modules([modules[p] for p in paths if p in modules])
     changes = ChangeSet()
     replacements: list[ModuleInfo] = []
@@ -755,21 +827,31 @@ async def _apply_updates(paths: list[Path], client: Neo4jClient) -> UpdateRespon
     # Canonical linking over the whole project state: unchanged modules come
     # from the cache, changed modules were re-parsed with the canonical
     # parser, so incremental updates and full parses agree by construction.
-    project_parser = ProjectParser(root)
+    project_parser = ProjectParser(root, project_key=project_key)
     packages, linked, relationships = await asyncio.to_thread(
         project_parser.ingest, list(modules.values())
     )
 
     affected_ids = {
-        Path(p).relative_to(root).as_posix() for p in changes.affected_modules
+        f"{project_key}::{Path(p).relative_to(root).as_posix()}"
+        for p in changes.affected_modules
     }
-    edges = [
-        rel for rel in relationships
-        if rel.source_id.partition("::")[0] in affected_ids
-        or rel.target_id.partition("::")[0] in affected_ids
-    ]
+
+    def touches_affected(edge: Any) -> bool:
+        for node_id in (edge.source_id, edge.target_id):
+            if node_id in affected_ids or any(
+                node_id.startswith(aid + "::") for aid in affected_ids
+            ):
+                return True
+        return False
+
+    edges = [rel for rel in relationships if touches_affected(rel)]
 
     async with client.graph_update():
+        root_package_ids = [p.id for p in packages if not p.parent_id]
+        await client.create_project(
+            project_parser.project, root_package_ids=root_package_ids
+        )
         await client.bulk_create_packages(packages)
         for path in deleted:
             await client.delete_module(str(path))

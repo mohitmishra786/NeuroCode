@@ -50,12 +50,14 @@ from parser.models import (
     ModuleInfo,
     PackageInfo,
     ParameterInfo,
+    ProjectInfo,
     Relationship,
     RelationshipType,
     SourceLocation,
     SymbolReference,
     VariableInfo,
 )
+from parser.project_identity import INDEX_VERSION, detect_project
 from utils.logger import LoggerMixin
 
 
@@ -205,15 +207,31 @@ class ProjectParser(LoggerMixin):
     # Kinds that may be the target of an INHERITS edge
     _CLASS_KINDS = frozenset({"class"})
 
-    def __init__(self, root_path: Path):
+    def __init__(self, root_path: Path, project_key: str | None = None):
         """
         Initialize the project parser.
 
         Args:
             root_path: Root directory of the Python project
+            project_key: Optional explicit project key. When omitted, the
+                key is detected from the git origin remote (normalized) or
+                falls back to the root directory name. All node IDs are
+                prefixed with this key, so two projects sharing a relative
+                path stay isolated and two checkouts of the same repository
+                produce identical IDs.
         """
         self.root = root_path.resolve()
         self.parser = Parser(self.PYTHON_LANG)
+
+        detected_key, remote_url = detect_project(self.root, project_key)
+        self.project_key = detected_key
+        self.project = ProjectInfo(
+            id=detected_key,
+            name=self.root.name,
+            root_path=self.root,
+            remote_url=remote_url,
+            index_version=INDEX_VERSION,
+        )
 
         # Compile queries
         self._def_query = Query(self.PYTHON_LANG, self.DEFINITION_QUERY_STR)
@@ -454,6 +472,10 @@ class ProjectParser(LoggerMixin):
         self._relative_path_cache[str(file_path)] = rel
         return rel
 
+    def _scoped_id(self, relative_path: str) -> str:
+        """Build a project-scoped node ID: ``project_key::relative_path``."""
+        return f"{self.project_key}::{relative_path}"
+
     def _path_to_module_name(self, file_path: Path) -> tuple[str, str]:
         """
         Convert file path to Python module name and package.
@@ -522,12 +544,12 @@ class ProjectParser(LoggerMixin):
                 qualified_name = rel_path.replace("/", ".").replace("\\", ".")
 
             # Find parent package
-            parent_id = ""
             parent_dir = pkg_dir.parent
+            parent_pkg: PackageInfo | None = None
             if parent_dir.is_relative_to(self.root) and parent_dir != self.root:
                 parent_rel = self._get_relative_path(parent_dir)
-                if parent_rel in self._package_map:
-                    parent_id = parent_rel
+                parent_pkg = self._package_map.get(parent_rel)
+            parent_id = parent_pkg.id if parent_pkg else ""
 
             # Extract docstring from __init__.py if it exists
             init_path = pkg_dir / "__init__.py"
@@ -540,8 +562,9 @@ class ProjectParser(LoggerMixin):
                 except Exception:
                     pass
 
+            pkg_id = self._scoped_id(pkg_name if rel_path == "." else rel_path)
             package = PackageInfo(
-                id=rel_path if rel_path != "." else pkg_name,
+                id=pkg_id,
                 path=pkg_dir,
                 name=pkg_name,
                 qualified_name=qualified_name,
@@ -550,7 +573,7 @@ class ProjectParser(LoggerMixin):
             )
 
             self.packages.append(package)
-            self._package_map[rel_path] = package
+            self._package_map[rel_path if rel_path != "." else pkg_name] = package
 
             # Register in symbol table
             self.symbols[package.id] = SymbolEntry(
@@ -565,8 +588,8 @@ class ProjectParser(LoggerMixin):
             self.qualified_to_id[qualified_name] = package.id
 
             # Update parent's child list
-            if parent_id and parent_id in self._package_map:
-                self._package_map[parent_id].child_packages.append(package.id)
+            if parent_pkg is not None:
+                parent_pkg.child_packages.append(package.id)
 
     # =========================================================================
     # Stage 3: Source parsing (pure)
@@ -601,7 +624,7 @@ class ProjectParser(LoggerMixin):
         content = file_path.read_bytes()
         tree = self.parser.parse(content)
 
-        file_id = self._get_relative_path(file_path)
+        file_id = self._scoped_id(self._get_relative_path(file_path))
         module_name, package = self._path_to_module_name(file_path)
 
         module = ModuleInfo(
@@ -1202,7 +1225,7 @@ class ProjectParser(LoggerMixin):
         ``parse_source`` or loaded from an incremental cache) and fills the
         symbol table, qualified-name mapping and per-file import registry.
         """
-        file_id = self._get_relative_path(module.path)
+        file_id = self._scoped_id(self._get_relative_path(module.path))
         module.id = file_id
 
         self.symbols[file_id] = SymbolEntry(
