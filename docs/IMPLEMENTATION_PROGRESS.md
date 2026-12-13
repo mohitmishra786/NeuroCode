@@ -284,5 +284,80 @@ Blocked / Deferred (with justification).
   - Git detection shells out to `git config` (no git dependency in
     Python); non-git directories fall back to directory name, which is not
     stable across renames of the checkout directory
-- **Commit SHA:** recorded after commit.
+- **Commit SHA:** 1ed1568 (`feat(graph): introduce stable project-scoped
+  identities`).
 - **Next milestone:** Phase 3 — persistent incremental indexing.
+
+---
+
+## Phase 3 — P0 — Persistent incremental indexing
+
+- **Priority:** P0
+- **Status:** Verified
+- **Problem statement:** The change baseline lived only in process memory.
+  Restarting, or indexing through the CLI and then updating through the
+  API, lost the baseline: deletions went undetected, updates re-derived
+  everything, and there was no revision or schema version.
+- **Implementation summary:**
+  - The indexing baseline now lives in Neo4j: `Module.content_hash`
+    (SHA-256 of file bytes), `Class.hash` / `Function.hash` (merkle symbol
+    hashes, filled by `HashCalculator.hash_tree` at ingestion), `Project`
+    node records root path, remote, `index_version` and a monotonic
+    `revision` (1 after full parse, +1 per committed update).
+  - `POST /graph/update` was rebuilt around the persisted baseline:
+    project resolution from session state **or** `Project.root_path`
+    (restart recovery), byte-hash short-circuit (unchanged files are not
+    parsed), canonical re-parse of changed files, **importer-closure
+    linking** (changed files + modules importing them through any import
+    form), edges filtered to those touching changed modules, and one
+    atomic transaction including the revision bump. Unreadable mid-save
+    files keep their old baseline and retry later.
+  - CLI scripts persist the same baseline (hash_tree before writes), so
+    CLI and API ingestion share one baseline.
+  - Schema init deduplicates DDL statements that previously raced under
+    the parallel gather (an existing latent bug surfaced by the
+    integration suite).
+- **Files changed:** `backend/parser/models.py` (hash fields,
+  `content_hash`), `backend/parser/project_parser.py` (content hash),
+  `backend/merkle/hash_calculator.py` (symbol-hash persistence),
+  `backend/graph_db/neo4j_client.py` (hash storage, DDL dedup, new
+  persistence-state queries: `find_project_for_path`,
+  `get_module_baselines`, `get_importers`, `bump_revision`),
+  `backend/api/routes/graph.py` (update flow rewrite, revision),
+  `scripts/parse_codebase.py`, `scripts/parse_deep.py`, docs.
+- **Tests added:** `tests/test_graph_updates.py` rewritten around a
+  transactional in-memory store (restart recovery, rollback+retry,
+  no-op, closure-only parsing, incremental==full); new
+  `tests/test_incremental_integration.py` (6 tests) against a disposable
+  Dockerized Neo4j 5.26.
+- **Verification commands & results:**
+  - `pytest`: **146 passed** in 22.8s (integration suite spins up a real
+    disposable Neo4j container; skipped automatically when Docker is
+    unavailable)
+  - `ruff check .` / `mypy .` (strict): clean (53 source files)
+- **Acceptance criteria status (integration-verified where marked):**
+  - Index → restart → modify + rename + delete + dependency change →
+    incremental update == clean full reindex: **verified**
+    (`test_index_restart_update_matches_clean_reindex`, exact node and
+    edge snapshot equality)
+  - No-op update performs no unnecessary writes: **verified** (graph
+    snapshot and revision unchanged)
+  - Failed transaction leaves the previous graph intact; retry succeeds:
+    **verified** (snapshot equality after failure; retry bumps revision)
+  - Retrying a failed update succeeds: **verified**
+  - Unchanged files are not reparsed: **verified** (parse_source
+    instrumentation: only changed file + importers parsed; isolated
+    files untouched)
+  - CLI and API ingestion share the persisted baseline: **verified by
+    construction** (both persist identical baseline fields; API update
+    resolves CLI-indexed projects from the DB)
+- **Remaining limitations:**
+  - Variable nodes carry no symbol hash (variables do not drive
+    incremental counts; documented)
+  - Post-restart node counts (`nodes_added/modified/removed`) are
+    computed against persisted symbol hashes — correct for databases
+    indexed under the current version; older databases without symbol
+    hashes report file-level effects until reindexed
+  - The watcher is not yet wired to this flow (Phase 4)
+- **Commit SHA:** recorded after commit.
+- **Next milestone:** Phase 4 — complete live file watching.

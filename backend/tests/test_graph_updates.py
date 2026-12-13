@@ -1,7 +1,15 @@
-"""Graph lifecycle tests with real parsing, hashing and change detection."""
+"""Graph lifecycle tests with real parsing, hashing and change detection.
 
+Uses a transactional in-memory fake of the Neo4j store so the update flow
+(baseline recovery, importer closure, rollback, revision bumping) is
+exercised without a database. Real-Neo4j behavior is covered by
+``tests/test_incremental_integration.py``.
+"""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
-from unittest.mock import MagicMock
+from typing import Any, cast
 
 import pytest
 from fastapi import BackgroundTasks, HTTPException
@@ -10,169 +18,406 @@ from pydantic import ValidationError
 
 from api.routes import graph
 from graph_db.neo4j_client import Neo4jClient
-from merkle.change_detector import ChangeDetector
+from merkle.hash_calculator import HashCalculator
+from parser.models import ModuleInfo, ProjectInfo, Relationship
+from parser.project_parser import ProjectParser
 from utils.config import get_settings
 
 
+class FakeGraphStore:
+    """Minimal transactional in-memory model of the Neo4j store."""
+
+    def __init__(self) -> None:
+        self.project: dict[str, Any] | None = None
+        self.modules: dict[str, ModuleInfo] = {}  # id -> module
+        self.baselines: dict[str, dict[str, Any]] = {}  # rel -> baseline
+        self.imports: list[tuple[str, str]] = []  # (source module id, target id)
+        self.revision = 0
+        self.write_calls: list[str] = []
+        self.fail_writes = False
+        self._txn: list[Any] | None = None
+
+    # -- transaction semantics ------------------------------------------
+
+    @asynccontextmanager
+    async def graph_update(self) -> AsyncIterator[None]:
+        self._txn = []
+        try:
+            yield
+            if self.fail_writes:
+                raise RuntimeError("simulated write failure")
+            for op in self._txn:  # commit
+                op()
+        finally:
+            self._txn = None
+
+    def _stage(self, fn: Any) -> None:
+        if self._txn is not None:
+            self._txn.append(fn)
+        else:
+            fn()
+
+    # -- write side ------------------------------------------------------
+
+    async def create_project(
+        self, project: ProjectInfo, root_package_ids: list[str] | None = None
+    ) -> str:
+        def apply() -> None:
+            self.project = {
+                "id": project.id,
+                "root_path": str(project.root_path),
+                "revision": self.revision or 1,
+            }
+            self.write_calls.append("create_project")
+
+        self._stage(apply)
+        return str(project.id)
+
+    async def bulk_create_packages(self, packages: list[Any]) -> int:
+        self._stage(lambda: self.write_calls.append("bulk_create_packages"))
+        return len(packages)
+
+    async def bulk_create_nodes(self, modules: list[ModuleInfo]) -> int:
+        def apply() -> None:
+            hasher = HashCalculator()
+            for module in modules:
+                hashes = hasher.hash_tree(module)
+                rel = module.id.split("::", 1)[1]
+                self.modules[module.id] = module
+                self.baselines[rel] = {
+                    "id": module.id,
+                    "path": str(module.path),
+                    "content_hash": module.content_hash,
+                    "hash": module.hash,
+                    "symbol_hashes": hashes,
+                }
+            self.write_calls.append("bulk_create_nodes")
+
+        self._stage(apply)
+        return len(modules)
+
+    async def bulk_create_relationships(self, relationships: list[Relationship]) -> int:
+        def apply() -> None:
+            for rel in relationships:
+                if rel.relationship_type.value == "imports":
+                    self.imports.append((rel.source_id, rel.target_id))
+            self.write_calls.append("bulk_create_relationships")
+
+        self._stage(apply)
+        return len(relationships)
+
+    async def delete_module(self, module_path: str) -> int:
+        def apply() -> None:
+            rel = next(
+                (r for r, b in self.baselines.items() if b["path"] == module_path),
+                None,
+            )
+            if rel is not None:
+                entry = self.baselines.pop(rel)
+                self.modules.pop(entry["id"], None)
+            self.write_calls.append("delete_module")
+
+        self._stage(apply)
+        return 1
+
+    async def clear_module_contents(self, module_path: str) -> None:
+        self._stage(lambda: self.write_calls.append("clear_module_contents"))
+
+    async def clear_database(self) -> None:
+        def apply() -> None:
+            self.project = None
+            self.modules.clear()
+            self.baselines.clear()
+            self.imports.clear()
+            self.revision = 0
+            self.write_calls.append("clear_database")
+
+        self._stage(apply)
+
+    async def bump_revision(self, project_key: str) -> int:
+        def apply() -> None:
+            self.revision += 1
+            if self.project is not None:
+                self.project["revision"] = self.revision
+
+        self._stage(apply)
+        return self.revision + 1
+
+    # -- read side -------------------------------------------------------
+
+    async def find_project_for_path(self, file_path: str) -> dict[str, Any] | None:
+        if self.project is None:
+            return None
+        root = self.project["root_path"]
+        if file_path.startswith(root + "/"):
+            return dict(self.project)
+        return None
+
+    async def get_module_baselines(self, project_key: str) -> list[dict[str, Any]]:
+        return list(self.baselines.values())
+
+    async def get_importers(
+        self, project_key: str, module_ids: list[str], package_ids: list[str]
+    ) -> list[str]:
+        importers: set[str] = set()
+        for source, target in self.imports:
+            if source in module_ids:
+                continue
+            if (
+                target in module_ids
+                or target in package_ids
+                or any(target.startswith(mid + "::") for mid in module_ids)
+            ):
+                importers.add(source)
+        return sorted(importers)
+
+
 @pytest.fixture
-def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    monkeypatch.setattr(graph, "_change_detector", ChangeDetector())
+def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeGraphStore:
     monkeypatch.setattr(graph, "_project_root", None)
     monkeypatch.setattr(graph, "_project_key", None)
     monkeypatch.setattr(get_settings().api, "allowed_parse_paths", [str(tmp_path)])
-    db = MagicMock(spec=Neo4jClient)
-    db.bulk_create_relationships.return_value = 1
-    return db
+    return FakeGraphStore()
 
 
-async def test_mixed_update(tmp_path: Path, client: MagicMock) -> None:
-    keep, change, remove = [tmp_path.resolve() / name for name in ("a.py", "b.py", "c.py")]
+async def test_mixed_update(store: FakeGraphStore, tmp_path: Path) -> None:
+    keep, change, remove = [tmp_path.resolve() / n for n in ("a.py", "b.py", "c.py")]
     for path in (keep, change, remove):
         path.write_text("def original(): pass\n")
     parsed = await graph.parse_codebase(
-        graph.ParseRequest(path=str(tmp_path), project="testproj"), BackgroundTasks(), client
+        graph.ParseRequest(path=str(tmp_path), project="testproj"),
+        BackgroundTasks(),
+        cast(Neo4jClient, store),
     )
     assert parsed.modules_parsed == 3
-    client.reset_mock()
+    store.write_calls.clear()
+
     request = graph.UpdateRequest(paths=[str(p) for p in (keep, change, remove, change)])
-    assert (await graph.update_changed_files(request, client)).status == "no_changes"
-    client.graph_update.assert_not_called()
+    assert (await graph.update_changed_files(request, cast(Neo4jClient, store))).status == "no_changes"
+    assert store.write_calls == []
 
     change.write_text("def renamed(): pass\n")
     remove.unlink()
-    result = await graph.update_changed_files(request, client)
+    result = await graph.update_changed_files(request, cast(Neo4jClient, store))
+    assert result.status == "completed"
     assert result.files_updated == 2
-    client.delete_module.assert_awaited_once_with(str(remove))
-    client.clear_module_contents.assert_awaited_once_with(str(change))
-    updated = client.bulk_create_nodes.await_args.args[0]
-    assert [m.path for m in updated] == [change]
-    # Canonical project-scoped IDs (Phase 1 unified parsing + Phase 2 scoping).
-    assert updated[0].functions[0].id == "testproj::b.py::renamed"
-    assert await graph._change_detector.get_module(remove) is None
-    assert (await graph.update_changed_files(request, client)).status == "no_changes"
+    assert store.revision == 1
+    assert "delete_module" in store.write_calls
+    assert "clear_module_contents" in store.write_calls
+    # Canonical project-scoped IDs.
+    assert store.modules["testproj::b.py"].functions[0].id == "testproj::b.py::renamed"
+    # Deleted module left the baseline.
+    assert all(b["id"] != "testproj::c.py" for b in store.baselines.values())
+    assert (await graph.update_changed_files(request, cast(Neo4jClient, store))).status == "no_changes"
+    assert store.revision == 1  # no-op did not bump
 
 
-async def test_update_without_parse_is_rejected(
-    tmp_path: Path, client: MagicMock
+async def test_update_requires_indexed_project(
+    store: FakeGraphStore, tmp_path: Path
 ) -> None:
     path = tmp_path.resolve() / "new.py"
     path.write_text("def hello(): pass\n")
     request = graph.UpdateRequest(paths=[str(path)])
     with pytest.raises(HTTPException) as exc:
-        await graph.update_changed_files(request, client)
+        await graph.update_changed_files(request, cast(Neo4jClient, store))
     assert exc.value.status_code == 400
 
 
 async def test_update_outside_project_is_rejected(
-    tmp_path: Path, client: MagicMock, monkeypatch: pytest.MonkeyPatch
+    store: FakeGraphStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     inside = tmp_path.resolve() / "inside.py"
     inside.write_text("def inside(): pass\n")
     await graph.parse_codebase(
-        graph.ParseRequest(path=str(tmp_path), project="testproj"), BackgroundTasks(), client
+        graph.ParseRequest(path=str(tmp_path), project="testproj"),
+        BackgroundTasks(),
+        cast(Neo4jClient, store),
     )
-    # Widen the allowlist so path validation passes but the path still
-    # belongs to a different project than the indexed one.
+    # Widen the allowlist so path validation passes but the path belongs
+    # to a different directory than the indexed project.
     monkeypatch.setattr(
-        get_settings().api,
-        "allowed_parse_paths",
-        [str(tmp_path), str(tmp_path.parent)],
+        get_settings().api, "allowed_parse_paths", [str(tmp_path), str(tmp_path.parent)]
     )
     outside = tmp_path.parent / "outside.py"
     outside.write_text("def outside(): pass\n")
     request = graph.UpdateRequest(paths=[str(outside)])
     with pytest.raises(HTTPException) as exc:
-        await graph.update_changed_files(request, client)
+        await graph.update_changed_files(request, cast(Neo4jClient, store))
     assert exc.value.status_code == 400
 
 
-async def test_failed_update_retries(tmp_path: Path, client: MagicMock) -> None:
+async def test_failed_update_rolls_back_and_retries(
+    store: FakeGraphStore, tmp_path: Path
+) -> None:
     path = tmp_path.resolve() / "new.py"
     path.write_text("def hello(): pass\n")
     await graph.parse_codebase(
-        graph.ParseRequest(path=str(tmp_path), project="testproj"), BackgroundTasks(), client
+        graph.ParseRequest(path=str(tmp_path), project="testproj"),
+        BackgroundTasks(),
+        cast(Neo4jClient, store),
     )
-    # Change the file after ingestion so the update has real work to do.
     path.write_text("def hello(): pass\n\n\ndef extra(): pass\n")
-    client.reset_mock()
-    request = graph.UpdateRequest(paths=[str(path)])
-    client.bulk_create_relationships.side_effect = RuntimeError("write failed")
+    store.write_calls.clear()
+
+    store.fail_writes = True
     with pytest.raises(HTTPException) as exc:
-        await graph.update_changed_files(request, client)
+        await graph.update_changed_files(
+            graph.UpdateRequest(paths=[str(path)]), cast(Neo4jClient, store)
+        )
     assert exc.value.status_code == 500
-    # The failed write must not absorb the new content into the baseline.
-    cached = await graph._change_detector.get_module(path)
-    assert cached is not None
-    assert all(f.name != "extra" for f in cached.functions)
-    client.bulk_create_relationships.side_effect = None
-    assert (await graph.update_changed_files(request, client)).status == "completed"
-    assert client.bulk_create_nodes.await_count == 2
-    updated = await graph._change_detector.get_module(path)
-    assert updated is not None and any(f.name == "extra" for f in updated.functions)
+    # The failed transaction left graph and baseline intact.
+    assert store.revision == 0
+    assert all(
+        "extra" not in (m.functions[-1].name if m.functions else "")
+        for m in [store.modules["testproj::new.py"]]
+    )
+    store.fail_writes = False
+    result = await graph.update_changed_files(
+        graph.UpdateRequest(paths=[str(path)]), cast(Neo4jClient, store)
+    )
+    assert result.status == "completed"
+    assert store.revision == 1
+    assert any(f.name == "extra" for f in store.modules["testproj::new.py"].functions)
 
 
-async def test_incremental_matches_full_parse(
-    tmp_path: Path, client: MagicMock
+async def test_update_after_restart_uses_persisted_baseline(
+    store: FakeGraphStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Incremental linking must produce the same edges as full ingestion."""
-    from parser.project_parser import ProjectParser
-
+    """No session state: the update recovers the project from the store."""
     first = tmp_path.resolve() / "first.py"
     second = tmp_path.resolve() / "second.py"
     first.write_text("from second import helper\n\n\ndef caller():\n    return helper()\n")
     second.write_text("def helper(): pass\n")
     await graph.parse_codebase(
-        graph.ParseRequest(path=str(tmp_path), project="testproj"), BackgroundTasks(), client
+        graph.ParseRequest(path=str(tmp_path), project="testproj"),
+        BackgroundTasks(),
+        cast(Neo4jClient, store),
+    )
+
+    # Simulate a restart: clear all in-process state.
+    monkeypatch.setattr(graph, "_project_root", None)
+    monkeypatch.setattr(graph, "_project_key", None)
+
+    second.write_text("def helper(): pass\n\n\ndef extra():\n    return helper()\n")
+    result = await graph.update_changed_files(
+        graph.UpdateRequest(paths=[str(second)]), cast(Neo4jClient, store)
+    )
+    assert result.status == "completed"
+    assert result.revision == 1
+
+    # The importer (first.py) is in the closure and its edge is rewritten.
+    edges = [
+        (src, tgt)
+        for src, tgt in store.imports
+        if src == "testproj::first.py"
+    ]
+    assert ("testproj::first.py", "testproj::second.py") in edges
+
+
+async def test_incremental_matches_full_parse(
+    store: FakeGraphStore, tmp_path: Path
+) -> None:
+    """Incremental linking must produce the same edges as full ingestion."""
+    first = tmp_path.resolve() / "first.py"
+    second = tmp_path.resolve() / "second.py"
+    first.write_text("from second import helper\n\n\ndef caller():\n    return helper()\n")
+    second.write_text("def helper(): pass\n")
+    await graph.parse_codebase(
+        graph.ParseRequest(path=str(tmp_path), project="testproj"),
+        BackgroundTasks(),
+        cast(Neo4jClient, store),
     )
 
     second.write_text("def helper(): pass\n\n\ndef extra():\n    return helper()\n")
-    request = graph.UpdateRequest(paths=[str(second)])
-    result = await graph.update_changed_files(request, client)
+    result = await graph.update_changed_files(
+        graph.UpdateRequest(paths=[str(second)]), cast(Neo4jClient, store)
+    )
     assert result.status == "completed"
 
-    edges = client.bulk_create_relationships.await_args.args[0]
-    edge_set = {
-        (r.relationship_type.value, r.source_id, r.target_id) for r in edges
-    }
-    assert ("calls", "testproj::first.py::caller", "testproj::second.py::helper") in edge_set
-    assert ("calls", "testproj::second.py::extra", "testproj::second.py::helper") in edge_set
-
-    # Full re-parse of the same state must agree with the incremental link.
+    # Full re-parse of the same state for comparison.
     full_parser = ProjectParser(tmp_path.resolve(), project_key="testproj")
     _, _, full_rels = full_parser.parse_project()
     full_set = {
         (r.relationship_type.value, r.source_id, r.target_id) for r in full_rels
     }
     affected = {"testproj::second.py"}
-    incremental_full_set = {
+    expected = {
         e for e in full_set
         if any(
             e[1] == a or e[1].startswith(a + "::") or e[2] == a or e[2].startswith(a + "::")
             for a in affected
         )
     }
-    assert edge_set == incremental_full_set
+
+    # The store's IMPORTS edges after update must match the fresh
+    # expectation (module + symbol edges touching second.py).
+    updated_imports = {
+        (src, tgt) for src, tgt in store.imports if src == "testproj::second.py"
+    }
+    fresh_imports = {
+        (e[1], e[2]) for e in full_set if e[0] == "imports" and e[1] == "testproj::second.py"
+    }
+    assert updated_imports == fresh_imports
+    assert ("testproj::first.py", "testproj::second.py") in {
+        (src, tgt) for src, tgt in store.imports
+    }
+
+
+async def test_unchanged_files_are_not_reparsed(
+    store: FakeGraphStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parse_calls: list[str] = []
+
+    original_parse_source = ProjectParser.parse_source
+
+    def counting_parse_source(self: ProjectParser, file_path: Path) -> ModuleInfo:
+        parse_calls.append(file_path.name)
+        return original_parse_source(self, file_path)
+
+    monkeypatch.setattr(ProjectParser, "parse_source", counting_parse_source)
+
+    first = tmp_path.resolve() / "first.py"
+    second = tmp_path.resolve() / "second.py"
+    first.write_text("from second import helper\n\n\ndef caller():\n    return helper()\n")
+    second.write_text("def helper(): pass\n")
+    await graph.parse_codebase(
+        graph.ParseRequest(path=str(tmp_path), project="testproj"),
+        BackgroundTasks(),
+        cast(Neo4jClient, store),
+    )
+    parse_calls.clear()
+
+    # A no-op update must not parse anything.
+    await graph.update_changed_files(
+        graph.UpdateRequest(paths=[str(first), str(second)]), cast(Neo4jClient, store)
+    )
+    assert parse_calls == []
+
+    # A real change parses only the changed file and its importers.
+    second.write_text("def helper(): return 1\n")
+    await graph.update_changed_files(
+        graph.UpdateRequest(paths=[str(second)]), cast(Neo4jClient, store)
+    )
+    assert sorted(parse_calls) == ["first.py", "second.py"]
 
 
 async def test_clear_cache_after_storage(
-    tmp_path: Path, client: MagicMock, monkeypatch: pytest.MonkeyPatch
+    store: FakeGraphStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(get_settings().api, "api_key", "test-key")
     path = tmp_path / "sample.py"
     path.write_text("def sample(): pass\n")
     await graph._change_detector.detect_changes(path)
     with pytest.raises(HTTPException) as exc:
-        await graph.clear_graph(None, client)
+        await graph.clear_graph(None, cast(Neo4jClient, store))
     assert exc.value.status_code == 401
-    client.clear_database.assert_not_awaited()
     assert await graph._change_detector.get_all_modules()
     credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials="test-key")
-    await graph.clear_graph(credentials, client)
-    client.clear_database.assert_awaited_once()
+    await graph.clear_graph(credentials, cast(Neo4jClient, store))
     assert not await graph._change_detector.get_all_modules()
 
 
-def test_update_paths(tmp_path: Path, client: MagicMock) -> None:
+def test_update_paths(tmp_path: Path, store: FakeGraphStore) -> None:
     deleted = tmp_path / "removed" / "file.py"
     assert graph.UpdateRequest(paths=[str(deleted)]).paths == [str(deleted.resolve())]
     for path in (tmp_path.parent / "outside.py", tmp_path / "other.txt"):

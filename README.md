@@ -138,6 +138,7 @@ python scripts/parse_codebase.py /path/to/your/python/project
 
 - [API Reference](docs/API.md)
 - [Architecture Guide](docs/ARCHITECTURE.md)
+- [Indexing & incremental updates](docs/INDEXING.md)
 - [Deployment Guide](docs/DEPLOYMENT.md)
 - [UI / design tokens](docs/UI.md)
 - [Benchmarks](docs/BENCHMARKS.md)

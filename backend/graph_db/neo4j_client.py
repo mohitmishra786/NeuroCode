@@ -347,8 +347,20 @@ class Neo4jClient(LoggerMixin):
         constraint_stmts = GraphSchema.get_constraint_creation_statements()
         index_stmts = GraphSchema.get_index_creation_statements()
 
-        constraint_errors = []
-        index_errors = []
+        # The two generators overlap (unique properties produce constraint
+        # statements in both); deduplicate so identical DDL never races
+        # against itself under the parallel gather below.
+        seen: set[str] = set()
+        deduped_constraints = [
+            s for s in constraint_stmts if s not in seen
+        ]
+        for stmt in constraint_stmts:
+            seen.add(stmt)
+        constraint_set = set(deduped_constraints)
+        deduped_indexes = [s for s in index_stmts if s not in constraint_set]
+
+        constraint_errors: list[tuple[str, str]] = []
+        index_errors: list[tuple[str, str]] = []
 
         async def create_constraint(stmt: str) -> tuple[str, str | None]:
             """Create a single constraint."""
@@ -379,8 +391,8 @@ class Neo4jClient(LoggerMixin):
                     return (stmt, error_msg)
                 return (stmt, None)
 
-        constraint_tasks = [create_constraint(stmt) for stmt in constraint_stmts]
-        index_tasks = [create_index(stmt) for stmt in index_stmts]
+        constraint_tasks = [create_constraint(stmt) for stmt in deduped_constraints]
+        index_tasks = [create_index(stmt) for stmt in deduped_indexes]
 
         all_tasks = constraint_tasks + index_tasks
         results = await asyncio.gather(*all_tasks, return_exceptions=True)
@@ -444,6 +456,7 @@ class Neo4jClient(LoggerMixin):
         """
         query = """
         MERGE (proj:Project {id: $id})
+        ON CREATE SET proj.revision = 1
         SET proj.name = $name,
             proj.root_path = $root_path,
             proj.remote_url = $remote_url,
@@ -467,6 +480,7 @@ class Neo4jClient(LoggerMixin):
             # UNWIND over an empty list drops the row; re-run without it.
             query = """
             MERGE (proj:Project {id: $id})
+            ON CREATE SET proj.revision = 1
             SET proj.name = $name,
                 proj.root_path = $root_path,
                 proj.remote_url = $remote_url,
@@ -492,6 +506,120 @@ class Neo4jClient(LoggerMixin):
         ORDER BY proj.name
         """
         return await self.execute_query(query)
+
+    async def find_project_for_path(self, file_path: str) -> dict[str, Any] | None:
+        """
+        Find the deepest indexed project whose root contains ``file_path``.
+
+        Used by incremental updates to recover the project identity after a
+        restart (no in-memory session state).
+
+        Returns:
+            Project record (id, root_path, revision) or None
+        """
+        query = """
+        MATCH (proj:Project)
+        WHERE $file_path STARTS WITH proj.root_path + '/'
+        RETURN proj.id as id,
+               proj.root_path as root_path,
+               coalesce(proj.revision, 0) as revision
+        ORDER BY size(proj.root_path) DESC
+        LIMIT 1
+        """
+        results = await self.execute_query(query, {"file_path": file_path})
+        return results[0] if results else None
+
+    async def get_module_baselines(self, project_key: str) -> list[dict[str, Any]]:
+        """
+        Load the persisted indexing baseline for a project.
+
+        Returns one record per module: canonical ID, absolute path, raw file
+        content hash, and the per-symbol merkle hashes keyed by qualified
+        name. This is the restart/recovery source for incremental updates.
+
+        Args:
+            project_key: Project key (ID prefix)
+
+        Returns:
+            List of module baseline records
+        """
+        prefix = f"{project_key}::"
+        query = """
+        MATCH (m:Module)
+        WHERE m.id STARTS WITH $prefix
+        OPTIONAL MATCH (m)-[:CONTAINS*1..4]->(s)
+        WHERE s.hash IS NOT NULL AND s.qualified_name IS NOT NULL
+        WITH m, collect(DISTINCT [s.qualified_name, s.hash]) as symbol_pairs
+        RETURN m.id as id,
+               m.path as path,
+               m.content_hash as content_hash,
+               m.hash as hash,
+               symbol_pairs
+        ORDER BY m.id
+        """
+        results = await self.execute_query(query, {"prefix": prefix})
+        return [
+            {
+                "id": r["id"],
+                "path": r["path"],
+                "content_hash": r.get("content_hash") or "",
+                "hash": r.get("hash") or "",
+                "symbol_hashes": {
+                    pair[0]: pair[1] for pair in r.get("symbol_pairs") or []
+                },
+            }
+            for r in results
+        ]
+
+    async def get_importers(
+        self, project_key: str, module_ids: list[str], package_ids: list[str]
+    ) -> list[str]:
+        """
+        Direct importers of the given modules/packages within a project.
+
+        Covers all three import forms: module-level edges to changed
+        modules, symbol-level edges whose target lives inside a changed
+        module, and package imports (``import pkg``) which depend on the
+        whole package subtree.
+
+        Returns:
+            List of importing module IDs (excluding the changed modules)
+        """
+        query = """
+        MATCH (a:Module)-[:IMPORTS]->(t)
+        WHERE a.id STARTS WITH $prefix
+          AND (
+            t.id IN $module_ids
+            OR t.id IN $package_ids
+            OR any(mid IN $module_ids WHERE t.id STARTS WITH mid + '::')
+          )
+        RETURN DISTINCT a.id as id
+        ORDER BY id
+        """
+        results = await self.execute_query(
+            query,
+            {
+                "prefix": f"{project_key}::",
+                "module_ids": module_ids,
+                "package_ids": package_ids,
+            },
+        )
+        return [r["id"] for r in results]
+
+    async def bump_revision(self, project_key: str) -> int:
+        """
+        Increment and return the project's graph revision.
+
+        Must run inside the same transaction as the graph writes so the
+        published revision only advances after a successful commit.
+        """
+        query = """
+        MATCH (proj:Project {id: $project_key})
+        SET proj.revision = coalesce(proj.revision, 0) + 1
+        RETURN proj.revision as revision
+        """
+        results = await self.execute_query(query, {"project_key": project_key})
+        return results[0]["revision"] if results else 0
 
     async def create_package(self, package: PackageInfo) -> str:
         """
@@ -540,6 +668,7 @@ class Neo4jClient(LoggerMixin):
             m.package = $package,
             m.qualified_name = $qualified_name,
             m.hash = $hash,
+            m.content_hash = $content_hash,
             m.lines_of_code = $lines_of_code,
             m.docstring = $docstring,
             m.last_modified = datetime()
@@ -552,6 +681,7 @@ class Neo4jClient(LoggerMixin):
             "package": module.package,
             "qualified_name": module.qualified_name,
             "hash": module.hash,
+            "content_hash": module.content_hash,
             "lines_of_code": module.lines_of_code,
             "docstring": module.docstring,
         }
@@ -587,7 +717,7 @@ class Neo4jClient(LoggerMixin):
             "id": str(cls.id),
             "name": cls.name,
             "qualified_name": cls.qualified_name,
-            "hash": "",  # Will be set by Merkle tree
+            "hash": cls.hash,
             "is_abstract": cls.is_abstract,
             "bases": json.dumps(cls.bases),
             "line_number": cls.location.line if cls.location else None,
@@ -632,7 +762,7 @@ class Neo4jClient(LoggerMixin):
             "id": str(func.id),
             "name": func.name,
             "qualified_name": func.qualified_name,
-            "hash": func.body_hash,
+            "hash": func.hash or func.body_hash,
             "is_async": func.is_async,
             "is_generator": func.is_generator,
             "is_method": func.is_method,

@@ -633,6 +633,7 @@ class ProjectParser(LoggerMixin):
             name=module_name,
             package=package,
             lines_of_code=content.count(b"\n") + 1,
+            content_hash=hashlib.sha256(content).hexdigest(),
         )
         module.docstring = self._extract_docstring(tree.root_node, content)
 

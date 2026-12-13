@@ -10,6 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Persistent incremental indexing: the baseline (project identity, file
+  content hashes, symbol hashes, dependencies, revision, index version)
+  lives in Neo4j, so updates work after restarts and CLI/API ingestion
+  share one baseline. Updates re-parse only changed files and their direct
+  importers, commit atomically with a revision bump, and roll back cleanly
+  on failure (`POST /graph/update` now reports the committed `revision`)
+- Disposable-Neo4j integration suite
+  (`tests/test_incremental_integration.py`): index → restart → modify /
+  rename / delete / new-file update matches a clean reindex; no-op writes
+  nothing; failed transactions roll back and retry; unchanged files are
+  not reparsed; repeated indexing has no duplicates; same-path projects
+  stay isolated
+- `docs/INDEXING.md` documenting the baseline, closure linking, rename
+  semantics and migration
 - Project-scoped graph identities: all node IDs are prefixed with a stable
   project key (normalized git origin remote, directory name, or explicit
   `--project` / `project` value); two checkouts of one repository produce

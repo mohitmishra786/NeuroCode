@@ -6,7 +6,7 @@ Requires Python 3.11+.
 """
 
 import asyncio
-from collections.abc import Callable
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +18,8 @@ from api.dependencies import require_neo4j_client
 from api.path_security import validate_parse_directory
 from graph_db.neo4j_client import Neo4jClient
 from merkle.change_detector import ChangeDetector, ChangeSet
-from parser.models import ModuleInfo
+from merkle.hash_calculator import HashCalculator
+from parser.models import ModuleInfo, Relationship
 from parser.project_parser import ProjectParser
 from utils.config import get_settings
 from utils.logger import get_logger
@@ -28,21 +29,17 @@ logger = get_logger("api.graph")
 security = HTTPBearer(auto_error=False)
 
 # Shared state for the change detector (lazy-ish module init).
-# The single-file parser used for incremental re-parses is injected per
-# project (see _canonical_parse_fn) so updated modules carry canonical IDs.
+# Incremental updates use the database-persisted baseline (module content
+# hashes and symbol hashes stored on the nodes), so the change detector is
+# only used for in-session classification helpers.
 _change_detector = ChangeDetector()
 _mutation_lock = asyncio.Lock()
 
 # Root and identity of the project indexed in this process. Incremental
-# updates link against this root. Persisted across restarts in Phase 3.
+# updates fall back to the database (Project.root_path) when these are
+# unset, so indexing state survives restarts.
 _project_root: Path | None = None
 _project_key: str | None = None
-
-
-def _canonical_parse_fn(root: Path, project_key: str) -> Callable[[Path], ModuleInfo]:
-    """Build a single-file parser producing canonical modules for ``root``."""
-    project_parser = ProjectParser(root, project_key=project_key)
-    return project_parser.parse_source
 
 
 class NodeResponse(BaseModel):
@@ -178,6 +175,7 @@ class UpdateResponse(BaseModel):
     nodes_added: int = 0
     nodes_modified: int = 0
     nodes_removed: int = 0
+    revision: int = 0  # Monotonic graph revision published after commit
 
 
 
@@ -720,6 +718,14 @@ async def parse_codebase(
     # Store in Neo4j
     try:
         async with _mutation_lock:
+            # Persist the indexing baseline (content + symbol hashes) on the
+            # nodes themselves so incremental updates survive restarts.
+            from merkle.hash_calculator import HashCalculator
+
+            hasher = HashCalculator()
+            for module in modules:
+                hasher.hash_tree(module)
+
             root_package_ids = [p.id for p in packages if not p.parent_id]
             await client.create_project(
                 project_parser.project, root_package_ids=root_package_ids
@@ -731,10 +737,6 @@ async def parse_codebase(
             global _project_root, _project_key
             _project_root = project_parser.root
             _project_key = project_parser.project_key
-            _change_detector.set_parse_fn(
-                _canonical_parse_fn(_project_root, _project_key)
-            )
-            await _change_detector.initialize_from_modules(modules)
 
         logger.info(
             "parse_completed",
@@ -782,77 +784,116 @@ async def update_changed_files(
 
 
 async def _apply_updates(paths: list[Path], client: Neo4jClient) -> UpdateResponse:
-    global _project_root, _project_key
+    """Incremental graph update backed by the persisted indexing baseline."""
+    root, project_key = await _resolve_project(paths, client)
+    project_parser = ProjectParser(root, project_key=project_key)
 
-    if _project_root is None or _project_key is None:
-        raise HTTPException(
-            status_code=400,
-            detail="No project indexed in this session; POST /graph/parse first",
-        )
-    root = _project_root
-    project_key = _project_key
+    # 1. Load the persisted baseline (survives restarts and CLI ingestion).
+    baselines = await client.get_module_baselines(project_key)
+    base_by_rel = {
+        entry["id"].removeprefix(f"{project_key}::"): entry for entry in baselines
+    }
 
-    for path in paths:
-        try:
-            path.relative_to(root)
-        except ValueError:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Path outside the indexed project: {path}",
-            )
-
-    # Stage changes separately so failed writes remain retryable.
-    modules = {m.path: m for m in await _change_detector.get_all_modules()}
-    staged = ChangeDetector(parse_fn=_canonical_parse_fn(root, project_key))
-    await staged.initialize_from_modules([modules[p] for p in paths if p in modules])
+    hasher = HashCalculator()
     changes = ChangeSet()
     replacements: list[ModuleInfo] = []
     deleted: list[Path] = []
-    for path in paths:
-        delta = await staged.detect_changes(path)
-        if not delta.has_changes:
-            continue
-        changes = changes.merge(delta)
-        module = await staged.get_module(path)
-        if module is None:
-            deleted.append(path)
-            modules.pop(path, None)
-        else:
-            replacements.append(module)
-            modules[path] = module
+    changed_rels: set[str] = set()
 
-    if not changes.has_changes:
+    # 2. Classify each path against the baseline (parses only changed files).
+    for path in sorted(set(paths)):
+        try:
+            rel = path.relative_to(root).as_posix()
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail=f"Path outside the indexed project: {path}"
+            )
+        base = base_by_rel.get(rel)
+
+        if not path.exists():
+            if base is None:
+                continue  # never indexed; nothing to remove
+            deleted.append(path)
+            changed_rels.add(rel)
+            changes.removed_nodes |= set(base["symbol_hashes"])
+            changes.affected_modules.add(str(path))
+            continue
+
+        try:
+            content = path.read_bytes()
+        except OSError as e:
+            # Files can be temporarily unreadable during editor saves; keep
+            # the previous baseline and let the next update retry.
+            logger.warning("update_read_failed", path=str(path), error=str(e))
+            continue
+
+        if base is not None and base["content_hash"] == hashlib.sha256(content).hexdigest():
+            continue  # byte-identical: no-op
+
+        try:
+            module = await asyncio.to_thread(project_parser.parse_source, path)
+        except Exception as e:
+            logger.warning("update_parse_failed", path=str(path), error=str(e))
+            continue
+
+        new_hashes = hasher.hash_tree(module)
+        old_hashes = dict(base["symbol_hashes"]) if base else {}
+        added, removed, modified = hasher.compare_hashes(old_hashes, new_hashes)
+        changes = changes.merge(
+            ChangeSet(
+                added_nodes=added,
+                removed_nodes=removed,
+                modified_nodes=modified,
+                affected_modules={str(path)},
+            )
+        )
+        replacements.append(module)
+        changed_rels.add(rel)
+
+    if not changed_rels:
         return UpdateResponse(status="no_changes", files_updated=0)
 
-    # Canonical linking over the whole project state: unchanged modules come
-    # from the cache, changed modules were re-parsed with the canonical
-    # parser, so incremental updates and full parses agree by construction.
-    project_parser = ProjectParser(root, project_key=project_key)
-    packages, linked, relationships = await asyncio.to_thread(
-        project_parser.ingest, list(modules.values())
+    # 3. Importer closure: re-link only the changed files and the modules
+    #    that import them (all three import forms), not the whole project.
+    changed_module_ids = {f"{project_key}::{rel}" for rel in changed_rels}
+    changed_package_ids = _package_chain_ids(root, project_key, changed_rels)
+    importer_ids = await client.get_importers(
+        project_key, sorted(changed_module_ids), sorted(changed_package_ids)
+    )
+    importer_ids = [i for i in importer_ids if i not in changed_module_ids]
+
+    closure_modules: list[ModuleInfo] = []
+    for importer_id in importer_ids:
+        rel = importer_id.removeprefix(f"{project_key}::")
+        importer_path = root / rel
+        if not importer_path.exists():
+            continue
+        try:
+            closure_modules.append(
+                await asyncio.to_thread(project_parser.parse_source, importer_path)
+            )
+        except Exception as e:
+            logger.warning("closure_parse_failed", rel=rel, error=str(e))
+
+    # 4. Canonical link over the closure and keep edges touching changes.
+    _, _, relationships = await asyncio.to_thread(
+        project_parser.ingest, [*replacements, *closure_modules]
     )
 
-    affected_ids = {
-        f"{project_key}::{Path(p).relative_to(root).as_posix()}"
-        for p in changes.affected_modules
-    }
-
-    def touches_affected(edge: Any) -> bool:
+    def touches_changed(edge: Relationship) -> bool:
         for node_id in (edge.source_id, edge.target_id):
-            if node_id in affected_ids or any(
-                node_id.startswith(aid + "::") for aid in affected_ids
+            if node_id in changed_module_ids or any(
+                node_id.startswith(mid + "::") for mid in changed_module_ids
             ):
                 return True
         return False
 
-    edges = [rel for rel in relationships if touches_affected(rel)]
+    edges = [rel for rel in relationships if touches_changed(rel)]
 
+    # 5. Commit atomically; the revision only advances on success.
     async with client.graph_update():
-        root_package_ids = [p.id for p in packages if not p.parent_id]
-        await client.create_project(
-            project_parser.project, root_package_ids=root_package_ids
-        )
-        await client.bulk_create_packages(packages)
+        await client.create_project(project_parser.project, root_package_ids=[])
+        await client.bulk_create_packages(project_parser.packages)
         for path in deleted:
             await client.delete_module(str(path))
         for module in replacements:
@@ -861,17 +902,84 @@ async def _apply_updates(paths: list[Path], client: Neo4jClient) -> UpdateRespon
             await client.bulk_create_nodes(replacements)
         if edges:
             await client.bulk_create_relationships(edges)
+        revision = await client.bump_revision(project_key)
 
-    for path in deleted:
-        await _change_detector.remove_file(path)
-    await _change_detector.initialize_from_modules(replacements)
+    global _project_root, _project_key
+    _project_root = root
+    _project_key = project_key
+
+    logger.info(
+        "incremental_update_committed",
+        project=project_key,
+        revision=revision,
+        changed=len(changed_rels),
+        deleted=len(deleted),
+        importers=len(importer_ids),
+        edges=len(edges),
+    )
+
     return UpdateResponse(
         status="completed",
-        files_updated=len(affected_ids),
+        files_updated=len(changed_rels),
         nodes_added=len(changes.added_nodes),
         nodes_modified=len(changes.modified_nodes),
         nodes_removed=len(changes.removed_nodes),
+        revision=revision,
     )
+
+
+async def _resolve_project(
+    paths: list[Path], client: Neo4jClient
+) -> tuple[Path, str]:
+    """Resolve the indexed project for the given paths (session, then DB)."""
+    global _project_root, _project_key
+
+    if _project_root is not None and _project_key is not None:
+        for path in paths:
+            try:
+                path.relative_to(_project_root)
+            except ValueError:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Path outside the indexed project: {path}",
+                )
+        return _project_root, _project_key
+
+    # Restart recovery: find the indexed project containing these paths.
+    state = await client.find_project_for_path(str(paths[0].resolve()))
+    if state is None:
+        raise HTTPException(
+            status_code=400,
+            detail="No indexed project contains these paths; POST /graph/parse first",
+        )
+    root = Path(state["root_path"])
+    for path in paths:
+        try:
+            path.relative_to(root)
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail=f"Path outside the indexed project: {path}"
+            )
+    _project_root = root
+    _project_key = state["id"]
+    return root, state["id"]
+
+
+def _package_chain_ids(
+    root: Path, project_key: str, changed_rels: set[str]
+) -> set[str]:
+    """IDs of packages on the path of each changed module (import pkg case)."""
+    package_ids: set[str] = set()
+    for rel in changed_rels:
+        current = root / rel
+        for parent in current.parents:
+            if parent == root:
+                break
+            if (parent / "__init__.py").exists():
+                package_ids.add(
+                    f"{project_key}::{parent.relative_to(root).as_posix()}"
+                )
+    return package_ids
 
 
 @router.delete("/clear")

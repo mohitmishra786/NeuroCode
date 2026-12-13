@@ -83,6 +83,14 @@ async def parse_codebase(
     if not modules:
         return {"error": "No modules parsed", "errors": parser.errors}
 
+    # Persist the indexing baseline (content + symbol hashes) exactly like
+    # the REST API route so both ingestion paths share one baseline.
+    from merkle.hash_calculator import HashCalculator
+
+    hasher = HashCalculator()
+    for module in modules:
+        hasher.hash_tree(module)
+
     # Connect to Neo4j and store
     logger.info("connecting_to_neo4j")
     client = Neo4jClient()

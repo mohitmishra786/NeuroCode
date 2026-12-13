@@ -113,3 +113,40 @@ monorepo subdirectories that must be indexed as separate projects.
 mandatory explicit name (breaks zero-config UX); making the key optional
 in IDs (two projects sharing a relative path would MERGE into one node,
 violating isolation).
+
+## D-007 — Phase 3: The indexing baseline lives in Neo4j
+
+**Decision:** Persist the incremental-indexing baseline as node properties
+(`Module.content_hash`, symbol `hash` fields, `Project.revision` /
+`index_version`) instead of introducing a sidecar store (SQLite, Redis,
+files). Incremental updates classify changes against the database,
+resolve the project from `Project.root_path` on restart, and link only the
+changed files plus their direct importers (importer closure).
+
+**Rationale:** Local-first with zero new infrastructure; CLI and API
+ingestion share the baseline by construction; the importer closure bounds
+re-parsing to the files whose edges can actually change (cross-file calls
+require imports, so direct importers are a sound closure). A single
+transaction covers deletes, writes and the revision bump, so interrupted
+indexing is exactly a failed transaction.
+
+**Rejected:** Reconstructing full ModuleInfo from graph properties for
+relinking (raw reference names are not stored; serialization machinery
+for marginal benefit); reparsing the whole project after restart
+(needless at 10k files); a separate metadata database (new moving parts,
+drift risk).
+
+## D-008 — Phase 3: Revision semantics
+
+**Decision:** `Project.revision` starts at 1 on first full parse
+(`ON CREATE SET`), survives re-parses, and increments once per committed
+incremental update — inside the same transaction as the graph writes.
+Full re-parses do not reset it.
+
+**Rationale:** Monotonic revisions let clients detect missed updates
+(Phase 4 reconnect recovery) and make "revision advanced" equivalent to
+"the graph changed and committed". Bumping inside the transaction
+guarantees a failed update never publishes a revision.
+
+**Rejected:** Resetting revision on full parse (breaks monotonicity for
+connected clients); UUID revisions (no ordering).
