@@ -32,6 +32,8 @@ class FakeGraphStore:
         self.modules: dict[str, ModuleInfo] = {}  # id -> module
         self.baselines: dict[str, dict[str, Any]] = {}  # rel -> baseline
         self.imports: list[tuple[str, str]] = []  # (source module id, target id)
+        self.package_ids: dict[str, str] = {}  # package id -> qualified name
+        self.module_qualified_names: dict[str, str] = {}  # module id -> qn
         self.revision = 0
         self.write_calls: list[str] = []
         self.fail_writes = False
@@ -74,7 +76,12 @@ class FakeGraphStore:
         return str(project.id)
 
     async def bulk_create_packages(self, packages: list[Any]) -> int:
-        self._stage(lambda: self.write_calls.append("bulk_create_packages"))
+        def apply() -> None:
+            for package in packages:
+                self.package_ids[package.id] = package.qualified_name
+            self.write_calls.append("bulk_create_packages")
+
+        self._stage(apply)
         return len(packages)
 
     async def bulk_create_nodes(self, modules: list[ModuleInfo]) -> int:
@@ -84,6 +91,7 @@ class FakeGraphStore:
                 hashes = hasher.hash_tree(module)
                 rel = module.id.split("::", 1)[1]
                 self.modules[module.id] = module
+                self.module_qualified_names[module.id] = module.qualified_name
                 self.baselines[rel] = {
                     "id": module.id,
                     "path": str(module.path),
@@ -115,6 +123,7 @@ class FakeGraphStore:
             if rel is not None:
                 entry = self.baselines.pop(rel)
                 self.modules.pop(entry["id"], None)
+                self.module_qualified_names.pop(entry["id"], None)
             self.write_calls.append("delete_module")
 
         self._stage(apply)
@@ -170,6 +179,35 @@ class FakeGraphStore:
             ):
                 importers.add(source)
         return sorted(importers)
+
+    async def get_import_targets(
+        self, project_key: str, module_ids: list[str]
+    ) -> tuple[set[str], set[str]]:
+        """Outgoing import targets of the given modules (from stored edges)."""
+        module_targets: set[str] = set()
+        package_names: set[str] = set()
+        for source, target in self.imports:
+            if source not in module_ids:
+                continue
+            if target in self.package_ids:
+                name = self.package_ids[target]
+                package_names.add(name)
+            else:
+                parts = target.split("::", 2)
+                if len(parts) >= 2:
+                    module_targets.add("::".join(parts[:2]))
+        return module_targets, package_names
+
+    async def find_modules_by_qualified_prefix(
+        self, project_key: str, names: list[str]
+    ) -> list[str]:
+        """Modules whose qualified name equals or lives under ``names``."""
+        matching: set[str] = set()
+        for module in self.baselines.values():
+            qn = self.module_qualified_names.get(module["id"], "")
+            if any(qn == n or qn.startswith(n + ".") for n in names):
+                matching.add(module["id"])
+        return sorted(matching)
 
 
 @pytest.fixture

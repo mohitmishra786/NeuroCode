@@ -150,6 +150,9 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     db.bulk_create_relationships.return_value = 1
     db.get_root_nodes.return_value = []
     db.list_projects.return_value = []
+    db.get_importers.return_value = []
+    db.get_import_targets.return_value = (set(), set())
+    db.find_modules_by_qualified_prefix.return_value = []
     return db
 
 

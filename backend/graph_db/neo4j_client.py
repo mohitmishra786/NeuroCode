@@ -607,6 +607,69 @@ class Neo4jClient(LoggerMixin):
         )
         return [r["id"] for r in results]
 
+    async def get_import_targets(
+        self, project_key: str, module_ids: list[str]
+    ) -> tuple[set[str], set[str]]:
+        """
+        Outgoing import targets of the given modules from stored edges.
+
+        Returns:
+            Tuple of (target module IDs, target package qualified names).
+            Symbol-level targets are reduced to their owning module ID.
+        """
+        query = """
+        MATCH (a:Module)-[:IMPORTS]->(t)
+        WHERE a.id IN $module_ids
+        RETURN DISTINCT t.id as id, labels(t) as labels, t.qualified_name as qn
+        """
+        results = await self.execute_query(query, {"module_ids": module_ids})
+        module_targets: set[str] = set()
+        package_names: set[str] = set()
+        for r in results:
+            if "Package" in (r["labels"] or []):
+                if r["qn"]:
+                    package_names.add(r["qn"])
+            elif "Module" in (r["labels"] or []):
+                module_targets.add(r["id"])
+            else:
+                # Symbol target: owning module is the id's first two
+                # components (project key + relative path).
+                parts = r["id"].split("::", 2)
+                if len(parts) >= 2:
+                    module_targets.add("::".join(parts[:2]))
+        return module_targets, package_names
+
+    async def find_modules_by_qualified_prefix(
+        self, project_key: str, names: list[str]
+    ) -> list[str]:
+        """
+        Modules of a project whose qualified name equals or lives under
+        one of the given dotted names.
+
+        ``names`` includes plain import paths (``import x.y`` binds the
+        whole subtree) and package names whose ``__init__.py`` module must
+        be present for re-export resolution.
+
+        Returns:
+            Sorted list of matching module IDs
+        """
+        if not names:
+            return []
+        query = """
+        MATCH (m:Module)
+        WHERE m.id STARTS WITH $prefix
+          AND any(
+            n IN $names
+            WHERE m.qualified_name = n OR m.qualified_name STARTS WITH n + '.'
+          )
+        RETURN m.id as id
+        ORDER BY id
+        """
+        results = await self.execute_query(
+            query, {"prefix": f"{project_key}::", "names": names}
+        )
+        return [r["id"] for r in results]
+
     async def bump_revision(self, project_key: str) -> int:
         """
         Increment and return the project's graph revision.

@@ -881,8 +881,10 @@ async def _apply_updates(
     if not changed_rels:
         return UpdateResponse(status="no_changes", files_updated=0), []
 
-    # 3. Importer closure: re-link only the changed files and the modules
-    #    that import them (all three import forms), not the whole project.
+    # 3. Dependency closure: the changed files, the modules that import
+    #    them (incoming), and the modules those import (outgoing, from
+    #    both stored edges and the freshly parsed import statements) so
+    #    the linker resolves references exactly as a full link would.
     changed_module_ids = {f"{project_key}::{rel}" for rel in changed_rels}
     changed_package_ids = _package_chain_ids(root, project_key, changed_rels)
     importer_ids = await client.get_importers(
@@ -890,22 +892,54 @@ async def _apply_updates(
     )
     importer_ids = [i for i in importer_ids if i not in changed_module_ids]
 
-    closure_modules: list[ModuleInfo] = []
-    for importer_id in importer_ids:
-        rel = importer_id.removeprefix(f"{project_key}::")
-        importer_path = root / rel
-        if not importer_path.exists():
-            continue
-        try:
-            closure_modules.append(
-                await asyncio.to_thread(project_parser.parse_source, importer_path)
-            )
-        except Exception as e:
-            logger.warning("closure_parse_failed", rel=rel, error=str(e))
+    async def _parse_closure(rel_ids: list[str], skip: set[str]) -> list[ModuleInfo]:
+        """Parse unchanged closure modules from disk (bounded set)."""
+        parsed: list[ModuleInfo] = []
+        for module_id in sorted(set(rel_ids) - skip):
+            rel = module_id.removeprefix(f"{project_key}::")
+            closure_path = root / rel
+            if not closure_path.exists():
+                continue
+            try:
+                parsed.append(
+                    await asyncio.to_thread(project_parser.parse_source, closure_path)
+                )
+            except Exception as e:
+                logger.warning("closure_parse_failed", rel=rel, error=str(e))
+        return parsed
+
+    importer_modules = await _parse_closure(importer_ids, changed_module_ids)
+
+    # Outgoing dependencies: stored IMPORTS edges of changed modules and
+    # importers, plus every import path the freshly parsed modules declare
+    # (covers imports added in this very edit).
+    edge_target_ids, edge_package_names = await client.get_import_targets(
+        project_key,
+        sorted(changed_module_ids | set(importer_ids)),
+    )
+    parsed_import_names: set[str] = set()
+    for module in [*replacements, *importer_modules]:
+        for imp in module.imports:
+            name = imp.resolved_module or imp.module_name
+            if name:
+                parsed_import_names.add(name)
+    qualified_names = sorted(parsed_import_names | edge_package_names)
+    dep_ids = await client.find_modules_by_qualified_prefix(
+        project_key, qualified_names
+    )
+    known_ids = changed_module_ids | set(importer_ids)
+    dependency_modules = await _parse_closure(
+        sorted(edge_target_ids) + dep_ids, known_ids
+    )
 
     # 4. Canonical link over the closure and keep edges touching changes.
+    closure = [
+        *replacements,
+        *importer_modules,
+        *dependency_modules,
+    ]
     _, _, relationships = await asyncio.to_thread(
-        project_parser.ingest, [*replacements, *closure_modules]
+        project_parser.ingest, sorted(closure, key=lambda m: str(m.path))
     )
 
     def touches_changed(edge: Relationship) -> bool:
