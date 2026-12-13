@@ -430,5 +430,6 @@ Blocked / Deferred (with justification).
   - The reconnect revision comparison is per-process (single
     `graphRevision`); a multi-project selector arrives with the Phase 12
     UI work.
-- **Commit SHA:** recorded after commit.
+- **Commit SHA:** 31129cb (`feat(watcher): synchronize live repository
+  changes`).
 - **Next milestone:** Phase 5 — change impact analysis.
