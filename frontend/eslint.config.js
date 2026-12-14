@@ -46,4 +46,21 @@ export default tseslint.config(
       'prefer-const': 'warn',
     },
   },
+  {
+    // Browser automation scripts: Node.js runtime that also injects
+    // browser-context callbacks (page.evaluate), so both global sets are
+    // legitimate here.
+    files: ['e2e/**/*.mjs'],
+    languageOptions: {
+      ecmaVersion: 'latest',
+      sourceType: 'module',
+      globals: {
+        ...globals.node,
+        ...globals.browser,
+      },
+    },
+    rules: {
+      'no-console': 'off',
+    },
+  },
 );
