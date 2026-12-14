@@ -2,6 +2,10 @@
  * useWebSocket Hook
  *
  * Manages WebSocket connection for real-time updates.
+ *
+ * Graph revisions are tracked per project: a reconnecting client compares
+ * the server's revisions project by project, so an update to a
+ * low-revision project is never masked by a high revision elsewhere.
  */
 
 import { useEffect, useRef, useCallback, useState } from 'react';
@@ -22,7 +26,7 @@ interface WebSocketState {
     error: string | null;
 }
 
-interface WebSocketMessage {
+export interface WebSocketMessage {
     type: string;
     data?: {
         file?: string;
@@ -33,10 +37,127 @@ interface WebSocketMessage {
         }>;
     };
     // graph_updated payload fields
+    project?: string;
     affected_modules?: string[];
     revision?: number;
     // connected payload fields
     projects?: Array<{ id: string; name?: string; revision?: number }>;
+}
+
+/** Per-project revision tracking state. */
+export interface RevisionTracker {
+    /** Last revision seen per project id. */
+    revisions: Record<string, number>;
+    /** True once a `connected` handshake was observed. */
+    initialized: boolean;
+}
+
+export function createRevisionTracker(): RevisionTracker {
+    return { revisions: {}, initialized: false };
+}
+
+export interface MessageActions {
+    applyGraphUpdate: (affected: string[], revision: number) => void | Promise<void>;
+    refreshAfterReconnect: () => void | Promise<void>;
+}
+
+export interface MessageOutcome {
+    handled: boolean;
+    /** Projects whose server revision advanced past the last seen one. */
+    missedProjects: string[];
+    /** Highest newly observed revision (for the recovery refresh). */
+    latestRevision: number;
+}
+
+/**
+ * Process one server message against a per-project revision tracker.
+ *
+ * Rules:
+ * - `graph_updated` applies only when its revision is strictly newer
+ *   than the last seen revision of the same project; duplicate or
+ *   out-of-order messages are ignored.
+ * - `connected` baselines every project revision on first contact;
+ *   afterwards it reports projects whose server revision is ahead of the
+ *   last seen one (missed events) and baselines newly added projects.
+ */
+export function processServerMessage(
+    data: WebSocketMessage,
+    tracker: RevisionTracker,
+    actions: MessageActions,
+): MessageOutcome {
+    const outcome: MessageOutcome = {
+        handled: false,
+        missedProjects: [],
+        latestRevision: 0,
+    };
+
+    switch (data.type) {
+        case 'graph_updated': {
+            const project = data.project ?? '';
+            const revision = data.revision ?? 0;
+            if (!project || revision <= 0) {
+                outcome.handled = true;
+                return outcome; // malformed or legacy message: ignore
+            }
+            const known = tracker.revisions[project];
+            if (known !== undefined && revision <= known) {
+                // Duplicate or out-of-order delivery.
+                outcome.handled = true;
+                return outcome;
+            }
+            tracker.revisions[project] = revision;
+            outcome.handled = true;
+            outcome.latestRevision = revision;
+            void actions.applyGraphUpdate(data.affected_modules ?? [], revision);
+            return outcome;
+        }
+
+        case 'connected': {
+            const projects = data.projects ?? [];
+            if (!tracker.initialized) {
+                // First contact: baseline everything, never recover.
+                for (const project of projects) {
+                    tracker.revisions[project.id] = project.revision ?? 0;
+                }
+                tracker.initialized = true;
+                outcome.handled = true;
+                return outcome;
+            }
+            const serverIds = new Set(projects.map((p) => p.id));
+            let latest = 0;
+            for (const project of projects) {
+                const serverRevision = project.revision ?? 0;
+                const known = tracker.revisions[project.id];
+                if (known === undefined) {
+                    // Project added while we were away: baseline it; the
+                    // explorer only needs a refresh if it is rendered,
+                    // which the recovery refresh covers cheaply.
+                    tracker.revisions[project.id] = serverRevision;
+                    continue;
+                }
+                if (serverRevision > known) {
+                    outcome.missedProjects.push(project.id);
+                    latest = Math.max(latest, serverRevision);
+                }
+                tracker.revisions[project.id] = serverRevision;
+            }
+            // Projects removed server-side: drop their tracking.
+            for (const id of Object.keys(tracker.revisions)) {
+                if (!serverIds.has(id)) {
+                    delete tracker.revisions[id];
+                }
+            }
+            if (outcome.missedProjects.length > 0) {
+                outcome.latestRevision = latest;
+                void actions.refreshAfterReconnect();
+            }
+            outcome.handled = true;
+            return outcome;
+        }
+
+        default:
+            return outcome;
+    }
 }
 
 export function useWebSocket(options: UseWebSocketOptions = {}) {
@@ -44,13 +165,16 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
         url = 'ws://localhost:8000/ws',
         onMessage,
         reconnectInterval = 3000,
-        maxReconnectAttempts = 5,
+        maxReconnectAttempts = 10,
     } = options;
 
     const wsRef = useRef<WebSocket | null>(null);
     const reconnectCountRef = useRef(0);
     const reconnectTimeoutRef = useRef<number | null>(null);
     const connectionAttemptRef = useRef(0);
+    const trackerRef = useRef<RevisionTracker>(createRevisionTracker());
+    const recoveringRef = useRef(false);
+    const recoveryPendingRef = useRef(false);
 
     const [state, setState] = useState<WebSocketState>({
         isConnected: false,
@@ -60,7 +184,25 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
 
     const applyGraphUpdate = useTreeStore((s) => s.applyGraphUpdate);
     const refreshAfterReconnect = useTreeStore((s) => s.refreshAfterReconnect);
-    const graphRevisionRef = useRef<number | null>(null);
+
+    const runRecovery = useCallback(async () => {
+        if (recoveringRef.current) {
+            // A refresh is already in flight; re-check revisions once it
+            // completes so updates that landed meanwhile are applied.
+            recoveryPendingRef.current = true;
+            return;
+        }
+        recoveringRef.current = true;
+        try {
+            await refreshAfterReconnect(Math.max(0, ...Object.values(trackerRef.current.revisions)));
+        } finally {
+            recoveringRef.current = false;
+            if (recoveryPendingRef.current) {
+                recoveryPendingRef.current = false;
+                void runRecovery();
+            }
+        }
+    }, [refreshAfterReconnect]);
 
     const connect = useCallback(() => {
         connectionAttemptRef.current += 1;
@@ -79,7 +221,7 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
                     ws.close();
                     return;
                 }
-                
+
                 setState((prev) => ({ ...prev, isConnected: true, error: null }));
                 reconnectCountRef.current = 0;
                 console.log('[WebSocket] Connected');
@@ -90,53 +232,22 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
                     const data: WebSocketMessage = JSON.parse(event.data);
                     setState((prev) => ({ ...prev, lastMessage: data }));
 
-                    switch (data.type) {
-                        case 'graph_updated': {
-                            // Targeted refresh: keep selection, viewport and
-                            // expanded branches; only affected modules reload.
-                            console.log('[WebSocket] Graph update received:', data);
-                            const affected = data.affected_modules ?? [];
-                            const revision = data.revision ?? 0;
-                            graphRevisionRef.current = revision;
-                            applyGraphUpdate(affected, revision);
-                            break;
-                        }
+                    processServerMessage(data, trackerRef.current, {
+                        applyGraphUpdate: (affected, revision) =>
+                            applyGraphUpdate(affected, revision),
+                        refreshAfterReconnect: () => runRecovery(),
+                    });
 
+                    switch (data.type) {
+                        case 'node_updated':
+                            console.log('[WebSocket] Node update:', data.data?.node_id);
+                            break;
                         case 'file_changed':
                             // Superseded by graph_updated after commit; kept
                             // for backward compatibility with older servers.
                             break;
-
-                        case 'connected': {
-                            // Missed-event recovery: compare the server's
-                            // revisions with the last one we handled.
-                            const projects = data.projects ?? [];
-                            const latest = projects.reduce(
-                                (max, p) => Math.max(max, p.revision ?? 0),
-                                0,
-                            );
-                            if (graphRevisionRef.current === null) {
-                                // First contact in this session: baseline.
-                                if (projects.length > 0) {
-                                    graphRevisionRef.current = latest;
-                                    useTreeStore.setState({ graphRevision: latest });
-                                }
-                            } else if (latest > graphRevisionRef.current) {
-                                console.log(
-                                    `[WebSocket] Missed updates detected (revision ${graphRevisionRef.current} -> ${latest}); recovering`,
-                                );
-                                graphRevisionRef.current = latest;
-                                refreshAfterReconnect(latest);
-                            }
-                            break;
-                        }
-
-                        case 'node_updated':
-                            console.log('[WebSocket] Node update:', data.data?.node_id);
-                            break;
-
                         default:
-                            console.log('[WebSocket] Unknown message type:', data.type);
+                            break;
                     }
 
                     onMessage?.(data);
@@ -155,7 +266,7 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
                     wsRef.current = null;
                     return;
                 }
-                
+
                 setState((prev) => ({ ...prev, isConnected: false }));
                 wsRef.current = null;
                 console.log('[WebSocket] Disconnected');
@@ -174,7 +285,7 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
                 error: error instanceof Error ? error.message : 'Connection failed',
             }));
         }
-    }, [url, onMessage, reconnectInterval, maxReconnectAttempts, applyGraphUpdate, refreshAfterReconnect]);
+    }, [url, onMessage, reconnectInterval, maxReconnectAttempts, applyGraphUpdate, runRecovery]);
 
     const disconnect = useCallback(() => {
         if (reconnectTimeoutRef.current) {
