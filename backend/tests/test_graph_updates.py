@@ -82,6 +82,10 @@ class FakeGraphStore:
         self._stage(apply)
         return str(project.id)
 
+    async def link_package_children(self, package_id: str) -> int:
+        self._stage(lambda: self.write_calls.append("link_package_children"))
+        return 0
+
     async def link_project_roots(
         self, project_key: str, root_package_ids: list[str]
     ) -> int:

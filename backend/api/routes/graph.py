@@ -1077,7 +1077,7 @@ async def _apply_updates(
             stored_package_ids = await client.list_package_ids(project_key)
             for package_id in stored_package_ids:
                 package_dir = root / package_id.removeprefix(f"{project_key}::")
-                if package_dir in candidate_dirs and not package_dir.exists():
+                if package_dir in candidate_dirs and not package_dir.is_dir():
                     stale_package_ids.append(package_id)
 
     async with client.graph_update():
@@ -1089,6 +1089,11 @@ async def _apply_updates(
             p.id for p in project_parser.packages if not p.parent_id
         ]
         await client.link_project_roots(project_key, root_package_ids)
+        # Adopt existing direct modules of every package discovered in
+        # this update: a module that pre-dated the package (the directory
+        # only recently gained __init__.py) attaches to its owner here.
+        for package in project_parser.packages:
+            await client.link_package_children(package.id)
         for path in deleted:
             # Canonical project-scoped IDs: overlapping indexed roots can
             # share physical paths, so mutations must never match by path.

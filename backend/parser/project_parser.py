@@ -513,14 +513,27 @@ class ProjectParser(LoggerMixin):
 
         Builds a hierarchical package structure. Requires only file paths
         and ``__init__.py`` existence checks; no file contents are read.
+
+        Packages are discovered from BOTH the ``__init__.py`` files in
+        the given set AND the ancestor directories of every given file —
+        a newly added module inside an existing package must attach to
+        that package even though the package's ``__init__.py`` is not
+        part of the changed set.
         """
         package_dirs: set[Path] = set()
-        for file_path in files:
-            try:
+        try:
+            for file_path in files:
                 if file_path.name == "__init__.py":
                     package_dirs.add(file_path.parent)
-            except OSError:
-                continue
+                else:
+                    # Ancestor packages of any file in the set.
+                    for parent in file_path.parents:
+                        if parent == self.root or not parent.is_relative_to(self.root):
+                            break
+                        if (parent / "__init__.py").exists():
+                            package_dirs.add(parent)
+        except OSError:
+            pass
 
         # Also add parent directories that are packages
         for pkg_dir in list(package_dirs):

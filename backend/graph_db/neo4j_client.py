@@ -498,6 +498,34 @@ class Neo4jClient(LoggerMixin):
         )
         return results[0]["linked"] if results else 0
 
+    async def link_package_children(self, package_id: str) -> int:
+        """
+        Attach a package's direct modules that are not yet contained.
+
+        A module that existed before the package appeared (its directory
+        gained an __init__.py) is adopted here; modules already linked
+        are untouched (idempotent MERGE). Only modules directly inside
+        the package directory are linked — deeper files belong to their
+        own packages.
+
+        Returns:
+            Number of modules now linked to the package
+        """
+        query = """
+        MATCH (p:Package {id: $package_id})
+        MATCH (m:Module)
+        WHERE m.id STARTS WITH $prefix
+          AND NOT EXISTS { (:Package)-[:CONTAINS]->(m) }
+          AND size([x IN split(substring(m.id, size($prefix)), '/') WHERE x <> '']) = 1
+        MERGE (p)-[:CONTAINS]->(m)
+        RETURN count(m) as linked
+        """
+        results = await self.execute_query(
+            query,
+            {"package_id": package_id, "prefix": f"{package_id}/"},
+        )
+        return results[0]["linked"] if results else 0
+
     async def list_projects(self) -> list[dict[str, Any]]:
         """List all indexed projects."""
         query = """
