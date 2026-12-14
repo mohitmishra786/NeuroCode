@@ -186,8 +186,34 @@ describe('live reconciliation scenarios', () => {
         expect(after.nodeCache.has('proj::mod1')).toBe(false);
     });
 
-    it('shows new children under an expanded package after a rename', async () => {
+    it('renders a brand-new file under its expanded package (no cache entry)', async () => {
         const store = useTreeStore.getState();
+        await store.expandNode('proj::pkg1');
+
+        // A brand-new module has NO nodeCache entry; its parent must be
+        // derived from the affected ID itself and re-expanded.
+        mocks.expandNode.mockImplementation(async (id: string) => {
+            if (id === 'proj::pkg1') {
+                return {
+                    children: [
+                        { id: 'proj::pkg1::cls1', name: 'Class1', type: 'class', childCount: 2 } as GraphNode,
+                        { id: 'proj::pkg1/newfile.py', name: 'newfile', type: 'module', childCount: 0 } as GraphNode,
+                    ],
+                    outgoing: [],
+                };
+            }
+            return { children: [], outgoing: [] };
+        });
+
+        await useTreeStore.getState().applyGraphUpdate(['proj::pkg1/newfile.py'], 26);
+
+        const after = useTreeStore.getState();
+        expect(mocks.expandNode).toHaveBeenCalledWith('proj::pkg1');
+        expect(after.expandedIds.has('proj::pkg1')).toBe(true);
+        expect(after.nodeCache.has('proj::pkg1/newfile.py')).toBe(true);
+    });
+
+    it('shows new children under an expanded package after a rename', async () => {        const store = useTreeStore.getState();
         await store.expandNode('proj::pkg1');
 
         // A file inside the package was renamed: the affected set contains

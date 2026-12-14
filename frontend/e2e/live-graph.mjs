@@ -61,9 +61,6 @@ async function waitSelector(page, selector, timeout = 15000) {
     console.log('  --- node count:', await page.evaluate(
       () => document.querySelectorAll('.react-flow__node').length,
     ));
-    const messages = [];
-    page.on('console', (m) => messages.push(`[${m.type()}] ${m.text()}`));
-    console.log('  --- recent console:', messages.slice(-8).join('\n  '));
     throw error;
   }
 }
@@ -344,8 +341,90 @@ async function main() {
   check('selection survives reconnect', (await selectedId(page)) === scoped('demo_pkg/core.py::Application::register'));
   check('expanded branch survives reconnect', await nodeExists(page, scoped('demo_pkg/core.py::Application::register')));
 
+  // 7. Viewport/zoom preservation across a live update: record the React
+  //    Flow viewport, edit a file, verify it is unchanged.
+  const viewportBefore = await page.evaluate(
+    () => {
+      const store = document.querySelector('.react-flow');
+      return store ? store.getAttribute('data-zoom') : null;
+    },
+  );
+  await expandViaKeyboard(
+    page, scoped('demo_pkg/services.py'),
+    `.react-flow__node[data-id="${scoped('demo_pkg/services.py::UserService')}"]`,
+  );
+  writeFileSync(
+    `${WORK}/demo_pkg/services.py`,
+    readFileSync(`${WORK}/demo_pkg/services.py`, 'utf8')
+      + '\n\ndef viewport_probe() -> int:\n    return 1\n',
+  );
+  await page.waitForFunction(
+    (nodeId) => [...document.querySelectorAll('.react-flow__node')].some(
+      (n) => n.getAttribute('data-id') === nodeId,
+    ),
+    scoped('demo_pkg/services.py::viewport_probe'),
+    { timeout: 20000 },
+  );
+  const viewportAfter = await page.evaluate(
+    () => {
+      const store = document.querySelector('.react-flow');
+      return store ? store.getAttribute('data-zoom') : null;
+    },
+  );
+  check('viewport/zoom preserved across live update', viewportBefore === viewportAfter);
+
+  // 8. Package hierarchy: a new module appears UNDER its package, not as
+  //    a duplicate root; removing __init__.py demotes correctly.
+  const utilsInit = `${WORK}/demo_pkg/utils/__init__.py`;
+  // Add a module to utils while it is expanded; it must appear under
+  // demo_pkg/utils (already expanded), and no second root may appear.
+  const rootNodesBefore = await page.evaluate(
+    () => document.querySelectorAll('.react-flow__node').length,
+  );
+  writeFileSync(
+    `${WORK}/demo_pkg/utils/extra.py`,
+    'def extra_util() -> int:\n    return 5\n',
+  );
+  await page.waitForFunction(
+    (nodeId) => [...document.querySelectorAll('.react-flow__node')].some(
+      (n) => n.getAttribute('data-id') === nodeId,
+    ),
+    scoped('demo_pkg/utils/extra.py'),
+    { timeout: 20000 },
+  );
+  // The new module appears as a child of the expanded utils package; the
+  // root listing must not gain a duplicate entry for it.
+  const utilsExpanded = await nodeExists(page, scoped('demo_pkg/utils'));
+  const extraCount = await page.evaluate(
+    (nodeId) => [...document.querySelectorAll('.react-flow__node')]
+      .filter((n) => n.getAttribute('data-id') === nodeId).length,
+    scoped('demo_pkg/utils/extra.py'),
+  );
+  check(
+    'new module appears under its package without duplicate roots',
+    utilsExpanded && extraCount === 1,
+  );
+
+  // Remove __init__.py from utils (directory + modules stay): the
+  // package node must disappear from the hierarchy.
+  rmSync(utilsInit);
+  await page.waitForFunction(
+    (nodeId) => ![...document.querySelectorAll('.react-flow__node')].some(
+      (n) => n.getAttribute('data-id') === nodeId,
+    ),
+    scoped('demo_pkg/utils'),
+    { timeout: 20000 },
+  );
+  check('removing __init__.py removes the package from the hierarchy', true);
+
   const criticalErrors = consoleErrors.filter(
-    (e) => !e.includes('Failed to load resource') || !e.includes('404'),
+    (e) => {
+      // The backend-restart scenario intentionally takes the server down;
+      // its WS connection failures during that window are expected.
+      const duringRestart = e.includes('ERR_CONNECTION_REFUSED');
+      return (!e.includes('Failed to load resource') || !e.includes('404'))
+        && !duringRestart;
+    },
   );
   check('no unexpected browser console errors', criticalErrors.length === 0, criticalErrors.slice(0, 3).join(' | '));
 

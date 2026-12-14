@@ -52,7 +52,22 @@ async def diff_client(
 # ---------------------------------------------------------------------------
 
 async def snapshot(client: Neo4jClient, project_key: str) -> dict[str, Any]:
-    """Canonical, timestamp-free snapshot of a project's subgraph."""
+    """Canonical, timestamp-free snapshot of a project's subgraph.
+
+    Covers the Project node itself, project-to-root containment, all
+    nodes and relationships with their metadata (including declared
+    import targets), orphaned symbols, duplicate nodes and edges, and
+    any relationship crossing into another project's ID space.
+    """
+    # The project node (id equals the key, so prefix queries exclude it).
+    project_rows = await client.execute_query(
+        "MATCH (proj:Project {id: $key}) "
+        "RETURN proj.id as id, proj.name as name, proj.root_path as root, "
+        "proj.index_version as version",
+        {"key": project_key},
+    )
+    project = tuple(sorted(project_rows[0].items())) if project_rows else None
+
     nodes = await client.execute_query(
         """
         MATCH (n) WHERE n.id STARTS WITH $prefix
@@ -62,7 +77,8 @@ async def snapshot(client: Neo4jClient, project_key: str) -> dict[str, Any]:
                n.is_method as is_method, n.is_staticmethod as is_static,
                n.is_classmethod as is_classmethod, n.is_property as is_prop,
                n.complexity as complexity, n.bases as bases,
-               n.is_abstract as is_abstract, n.scope as scope
+               n.is_abstract as is_abstract, n.scope as scope,
+               n.declared_imports as declared
         ORDER BY id
         """,
         {"prefix": f"{project_key}::"},
@@ -77,19 +93,58 @@ async def snapshot(client: Neo4jClient, project_key: str) -> dict[str, Any]:
         """,
         {"prefix": f"{project_key}::"},
     )
-    node_keys = {n["id"] for n in nodes}
+    # Project-to-root containment (the Project id is the key itself, so
+    # the prefix query above cannot see these edges).
+    root_edges = await client.execute_query(
+        "MATCH (proj:Project {id: $key})-[:CONTAINS]->(root) "
+        "RETURN root.id as id",
+        {"key": project_key},
+    )
+    # Unexpected relationships crossing project boundaries (excluding
+    # the Project->root containment edges, which legitimately point at
+    # the key itself).
+    cross_edges = await client.execute_query(
+        """
+        MATCH (a)-[r]->(b)
+        WHERE (a.id STARTS WITH $prefix AND NOT b.id STARTS WITH $prefix)
+           OR (b.id STARTS WITH $prefix AND NOT a.id STARTS WITH $prefix
+               AND NOT a.id = $key)
+        RETURN a.id as source, b.id as target, type(r) as type
+        """,
+        {"prefix": f"{project_key}::", "key": project_key},
+    )
+
+    node_ids = [n["id"] for n in nodes]
+    duplicates = len(node_ids) - len(set(node_ids))
+    orphaned_symbols = sorted(
+        n["id"] for n in nodes
+        if "Module" not in n["labels"] and "Package" not in n["labels"]
+        and not any(
+            e["source"] == n["id"] or e["target"] == n["id"] for e in edges
+        )
+    )
+    node_keys = set(node_ids)
     dangling = [
         e for e in edges
         if e["source"] not in node_keys or e["target"] not in node_keys
     ]
     edge_tuples = [(e["source"], e["target"], e["type"]) for e in edges]
-    duplicates = len(edge_tuples) - len(set(edge_tuples))
+    revision_rows = await client.execute_query(
+        "MATCH (proj:Project {id: $key}) "
+        "RETURN coalesce(proj.revision, 0) as revision",
+        {"key": project_key},
+    )
     return {
+        "project": project,
+        # Monotonic per-project revision; excluded from snapshot equality
+        # because a fresh clean reindex legitimately restarts at 1.
+        "revision": revision_rows[0]["revision"] if revision_rows else 0,
         "nodes": sorted(
             tuple(n[k] for k in (
                 "id", "labels", "qn", "line", "path", "hash", "chash",
                 "is_async", "is_method", "is_static", "is_classmethod",
                 "is_prop", "complexity", "bases", "is_abstract", "scope",
+                "declared",
             ))
             for n in nodes
         ),
@@ -97,8 +152,14 @@ async def snapshot(client: Neo4jClient, project_key: str) -> dict[str, Any]:
             (e["source"], e["target"], e["type"], _canon(e["props"]))
             for e in edges
         ),
+        "root_edges": sorted(r["id"] for r in root_edges),
+        "cross_project_edges": sorted(
+            (e["source"], e["target"], e["type"]) for e in cross_edges
+        ),
+        "orphaned_symbols": orphaned_symbols,
         "dangling": dangling,
-        "duplicate_edges": duplicates,
+        "duplicate_nodes": duplicates,
+        "duplicate_edges": len(edge_tuples) - len(set(edge_tuples)),
     }
 
 
@@ -112,6 +173,18 @@ def _canon(props: dict[str, Any] | None) -> tuple[tuple[str, str], ...]:
 def assert_graph_intact(snap: dict[str, Any]) -> None:
     assert not snap["dangling"], f"dangling edges: {snap['dangling'][:3]}"
     assert snap["duplicate_edges"] == 0, "duplicate relationships present"
+    assert snap["duplicate_nodes"] == 0, "duplicate nodes present"
+    assert snap["project"] is not None, "project node missing"
+    assert snap["revision"] >= 1, "project revision missing"
+    assert snap["cross_project_edges"] == [], (
+        f"cross-project relationships: {snap['cross_project_edges'][:3]}"
+    )
+
+
+def comparable(snap: dict[str, Any]) -> dict[str, Any]:
+    """Snapshot view for equality comparison (revision excluded)."""
+    return {k: v for k, v in snap.items() if k != "revision"}
+
 
 
 # ---------------------------------------------------------------------------
@@ -338,7 +411,7 @@ async def differential_cycle(
             assert_graph_intact(step)
             clean = await clean_reindex(client, root, project_key)
             assert_graph_intact(clean)
-            assert step == clean, (
+            assert comparable(step) == comparable(clean), (
                 f"incremental diverges from clean reindex after edit "
                 f"{edit.__name__} (seeded scenario {project_key})"
             )
@@ -347,7 +420,7 @@ async def differential_cycle(
     assert_graph_intact(final)
     clean = await clean_reindex(client, root, project_key)
     assert_graph_intact(clean)
-    assert final == clean, (
+    assert comparable(final) == comparable(clean), (
         f"incremental diverges from clean reindex (scenario {project_key})"
     )
 
@@ -489,7 +562,86 @@ class TestNamedDifferentialScenarios:
         final = await snapshot(diff_client, "restart-mid")
         assert_graph_intact(final)
         clean = await clean_reindex(diff_client, root, "restart-mid")
-        assert final == clean
+        assert comparable(final) == comparable(clean)
+
+
+class TestSequentialAccumulation:
+    async def test_consecutive_updates_accumulate_correctly(
+        self, diff_client: Neo4jClient, tmp_path: Path
+    ) -> None:
+        """A long edit run must stay correct without intermediate repairs.
+
+        The clean reference graph is generated exactly once, at the end,
+        from the final tree state; nothing mid-sequence may use a clean
+        reindex to fix incremental state.
+        """
+        menu = edit_menu()
+        root = tmp_path / "repo"
+        build_repository(root)
+        key = "accumulate"
+        await graph.parse_codebase(
+            graph.ParseRequest(path=str(root), project=key),
+            BackgroundTasks(),
+            diff_client,
+        )
+
+        # Deliberate mix of structural and content edits, incl. the
+        # previously-failing scenarios: new file, rename, nested class.
+        sequence = [
+            menu[7], menu[3], menu[7], menu[9], menu[12],
+        ]
+        for edit in sequence:
+            touched = edit(root)
+            if not touched:
+                continue
+            results = await graph.apply_file_changes(
+                [root / rel for rel in touched], diff_client
+            )
+            assert all(r.status == "completed" for _k, r, _a in results)
+
+        # Package initializer removal + restoration mid-run.
+        pkg_init = root / "circular" / "__init__.py"
+        pkg_init.unlink()
+        await graph.apply_file_changes([pkg_init], diff_client)
+        pkg_init.write_text("")
+        await graph.apply_file_changes([pkg_init], diff_client)
+
+        final = await snapshot(diff_client, key)
+        assert_graph_intact(final)
+        clean = await clean_reindex(diff_client, root, key)
+        assert_graph_intact(clean)
+        assert comparable(final) == comparable(clean), (
+            "accumulated incremental state diverged from a single clean index"
+        )
+
+    async def test_revision_monotonic_across_sequence(
+        self, diff_client: Neo4jClient, tmp_path: Path
+    ) -> None:
+        menu = edit_menu()
+        root = tmp_path / "repo"
+        build_repository(root)
+        key = "monotonic"
+        await graph.parse_codebase(
+            graph.ParseRequest(path=str(root), project=key),
+            BackgroundTasks(),
+            diff_client,
+        )
+
+        last_revision = (await snapshot(diff_client, key))["revision"]
+        for edit in menu[:8]:
+            touched = edit(root)
+            if not touched:
+                continue
+            results = await graph.apply_file_changes(
+                [root / rel for rel in touched], diff_client
+            )
+            if not results:
+                continue  # byte-identical no-op must not bump
+            current = (await snapshot(diff_client, key))["revision"]
+            assert current >= last_revision, (
+                f"revision regressed: {last_revision} -> {current}"
+            )
+            last_revision = current
 
 
 class TestSeededRandomDifferential:
@@ -521,7 +673,7 @@ class TestSeededRandomDifferential:
         assert_graph_intact(final)
         clean = await clean_reindex(diff_client, root, project_key)
         assert_graph_intact(clean)
-        assert final == clean, (
+        assert comparable(final) == comparable(clean), (
             f"seeded random sequence diverged (seed={seed})"
         )
 
@@ -566,4 +718,4 @@ class TestFailedTransactionDifferential:
         final = await snapshot(diff_client, "retry-seq")
         assert_graph_intact(final)
         clean = await clean_reindex(diff_client, root, "retry-seq")
-        assert final == clean
+        assert comparable(final) == comparable(clean)

@@ -360,10 +360,30 @@ export const useTreeStore = create<TreeState>()(
                 const parent = nodeCache.get(id)?.parentId;
                 if (parent) parentIds.add(parent);
             }
+            // New files have no nodeCache entry, so their owning package
+            // cannot be derived from parentId. Derive ancestor IDs from
+            // the affected ID itself: a module added under an expanded
+            // package must appear there.
+            const ancestorIds = new Set<string>();
+            for (const id of affected) {
+                const sep = id.lastIndexOf('/');
+                let current = id.substring(0, sep);
+                while (current.length > 0) {
+                    ancestorIds.add(current);
+                    const next = current.lastIndexOf('/');
+                    current = next > 0 ? current.substring(0, next) : '';
+                }
+            }
             for (const id of affected) {
                 await cache.deleteChildren(id).catch(console.error);
             }
             for (const id of parentIds) {
+                await cache.deleteChildren(id).catch(console.error);
+            }
+            // Ancestor packages derived from new files' IDs also need
+            // their cached child listings dropped, or their re-expansion
+            // would serve stale children from IndexedDB.
+            for (const id of ancestorIds) {
                 await cache.deleteChildren(id).catch(console.error);
             }
             for (const id of symbolIds) {
@@ -393,7 +413,7 @@ export const useTreeStore = create<TreeState>()(
             const removedExpanded = Array.from(expandedIds).filter(id => removeIds.has(id));
             const affectedExpanded = Array.from(expandedIds).filter(id => affected.has(id));
             const affectedParents = Array.from(expandedIds).filter(
-                id => parentIds.has(id) && !affected.has(id),
+                id => (parentIds.has(id) || ancestorIds.has(id)) && !affected.has(id),
             );
             const reExpandOrder = [
                 ...affectedParents,
@@ -416,9 +436,17 @@ export const useTreeStore = create<TreeState>()(
             // 3. Re-expand with fresh data, parents first (so renamed or
             //    added children appear under their packages), then the
             //    affected modules, then any nested branches that were
-            //    expanded below them.
+            //    expanded below them. Every re-expanded node drops its
+            //    currently rendered subtree first — expandNode appends,
+            //    so skipping the collapse would duplicate children.
             for (const id of reExpandOrder) {
                 expansionAttempts.delete(id); // deliberate refresh, not a loop
+                get().collapseNode(id);
+                // The node's own outgoing edges (CALLS/IMPORTS from this
+                // node) are re-created from the fresh expansion; collapse
+                // only removes descendant edges.
+                const current = get();
+                set({ edges: current.edges.filter(e => e.source !== id) });
                 await get().expandNode(id);
             }
 
