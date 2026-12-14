@@ -363,3 +363,152 @@ export function parseChildrenResponse(data: unknown): ChildrenResponse | null {
 export function parseAncestorsResponse(data: unknown): AncestorsResponse | null {
     return isValidAncestorsResponse(data) ? data : null;
 }
+
+// ============================================================================
+// Impact Analysis Types (Phase 5)
+// ============================================================================
+
+export type ImpactRelationshipType = 'CALLS' | 'IMPORTS' | 'INHERITS';
+
+export const IMPACT_RELATIONSHIP_TYPES: readonly ImpactRelationshipType[] = [
+    'CALLS',
+    'IMPORTS',
+    'INHERITS',
+] as const;
+
+export interface ImpactEdge {
+    readonly source_id: string;
+    readonly target_id: string;
+    readonly relationship_type: string;
+}
+
+export interface ImpactTargetNode {
+    readonly id: string;
+    readonly name: string;
+    readonly type: NodeType;
+    readonly qualified_name?: string | null;
+    readonly file_path?: string | null;
+    readonly line_number?: number | null;
+}
+
+export interface ImpactNodeItem {
+    readonly id: string;
+    readonly name: string;
+    readonly type: NodeType;
+    readonly qualified_name?: string | null;
+    readonly file_path?: string | null;
+    readonly line_number?: number | null;
+    readonly depth: number;
+    readonly relationship_types: readonly string[];
+    readonly path: readonly ImpactEdge[];
+    readonly via_owned_symbol?: string | null;
+    readonly reason: string;
+    readonly confidence: string;
+}
+
+export interface ImpactModuleSummary {
+    readonly id: string;
+    readonly name: string;
+    readonly file_path: string;
+    readonly min_depth: number;
+    readonly impacted_count: number;
+    readonly relationship_types: readonly string[];
+    readonly reason: string;
+}
+
+export interface ImpactSummary {
+    readonly direct_incoming: number;
+    readonly indirect_incoming: number;
+    readonly outgoing: number;
+    readonly affected_modules: number;
+    readonly affected_tests: number;
+}
+
+export interface ImpactAnalysisResponse {
+    readonly node: ImpactTargetNode;
+    readonly project: string;
+    readonly revision: number;
+    readonly max_depth: number;
+    readonly relationships: readonly string[];
+    readonly semantics: string;
+    readonly disclaimer: string;
+    readonly incoming: readonly ImpactNodeItem[];
+    readonly outgoing: readonly ImpactNodeItem[];
+    readonly affected_modules: readonly ImpactModuleSummary[];
+    readonly affected_tests: readonly ImpactNodeItem[];
+    readonly total_incoming: number;
+    readonly total_outgoing: number;
+    readonly has_more_incoming: boolean;
+    readonly has_more_outgoing: boolean;
+    readonly limit: number;
+    readonly offset: number;
+    readonly truncated: boolean;
+    readonly summary: ImpactSummary;
+    readonly limitations: readonly string[];
+}
+
+export interface CallersResponse {
+    readonly node: ImpactTargetNode;
+    readonly project: string;
+    readonly revision: number;
+    readonly max_depth: number;
+    readonly relationships: readonly string[];
+    readonly semantics: string;
+    readonly disclaimer: string;
+    readonly callers: readonly ImpactNodeItem[];
+    readonly total: number;
+    readonly has_more: boolean;
+    readonly limit: number;
+    readonly offset: number;
+    readonly truncated: boolean;
+}
+
+export interface CalleesResponse {
+    readonly node: ImpactTargetNode;
+    readonly project: string;
+    readonly revision: number;
+    readonly max_depth: number;
+    readonly relationships: readonly string[];
+    readonly semantics: string;
+    readonly disclaimer: string;
+    readonly callees: readonly ImpactNodeItem[];
+    readonly total: number;
+    readonly has_more: boolean;
+    readonly limit: number;
+    readonly offset: number;
+    readonly truncated: boolean;
+}
+
+export interface DependencyPathResponse {
+    readonly from_node: ImpactTargetNode;
+    readonly to_node: ImpactTargetNode;
+    readonly project: string;
+    readonly revision: number;
+    readonly max_depth: number;
+    readonly relationships: readonly string[];
+    readonly semantics: string;
+    readonly disclaimer: string;
+    readonly found: boolean;
+    readonly depth?: number | null;
+    readonly path: readonly ImpactEdge[];
+    readonly nodes: readonly ImpactTargetNode[];
+    readonly truncated: boolean;
+}
+
+export interface AffectedTestsResponse {
+    readonly node: ImpactTargetNode;
+    readonly project: string;
+    readonly revision: number;
+    readonly max_depth: number;
+    readonly relationships: readonly string[];
+    readonly semantics: string;
+    readonly detection_method: string;
+    readonly heuristic_rule: string;
+    readonly disclaimer: string;
+    readonly tests: readonly ImpactNodeItem[];
+    readonly total: number;
+    readonly has_more: boolean;
+    readonly limit: number;
+    readonly offset: number;
+    readonly truncated: boolean;
+}

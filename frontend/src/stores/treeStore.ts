@@ -798,9 +798,10 @@ export const useTreeStore = create<TreeState>()(
             return;
         }
         
-        // Update node selection state
+        // Update node selection state (both React Flow's `selected` flag and data)
         const updatedNodes = get().nodes.map(node => ({
             ...node,
+            selected: node.id === nodeId,
             data: {
                 ...node.data,
                 isSelected: node.id === nodeId,
@@ -854,27 +855,19 @@ export const useTreeStore = create<TreeState>()(
             return;
         }
         
-        // Otherwise, try to load the path to this node
+        // Otherwise, walk ancestors top-down and expand each container until
+        // the target node is loaded into nodeCache.
         try {
             const ancestors = await api.getNodeAncestors(nodeId);
             
-            // Expand each ancestor in order
             for (const ancestor of ancestors) {
-                if (!nodeCache.has(ancestor.id)) {
-                    // Node not loaded yet, expand its parent
-                    const parentNode = ancestors.find(a => 
-                        nodeCache.get(ancestor.id)?.parentId === a.id
-                    );
-                    if (parentNode) {
-                        await expandNode(parentNode.id);
-                    }
+                if (ancestor.id === nodeId) {
+                    continue;
                 }
-            }
-            
-            // Finally, expand the direct parent and select the node
-            const directParent = ancestors[ancestors.length - 1];
-            if (directParent) {
-                await expandNode(directParent.id);
+                const current = get();
+                if (current.nodeCache.has(ancestor.id) && !current.expandedIds.has(ancestor.id)) {
+                    await expandNode(ancestor.id);
+                }
             }
             
             selectNode(nodeId);

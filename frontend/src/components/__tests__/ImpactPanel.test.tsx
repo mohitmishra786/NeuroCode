@@ -1,0 +1,294 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { ImpactPanel } from '@/components/ImpactPanel';
+import { useImpactStore } from '@/stores/impactStore';
+import { useTreeStore, TreeNode } from '@/stores/treeStore';
+import { api } from '@/services/api';
+import { ApiError } from '@/types/errors';
+import { ImpactAnalysisResponse } from '@/types/graph.types';
+
+function makeNode(overrides: Partial<TreeNode> = {}): TreeNode {
+    return {
+        id: 'impact::repository.py::fetch',
+        name: 'fetch',
+        type: 'function',
+        qualifiedName: 'repository.fetch',
+        childCount: 0,
+        isExpanded: false,
+        depth: 1,
+        ...overrides,
+    };
+}
+
+function makeImpactPayload(
+    overrides: Partial<ImpactAnalysisResponse> = {},
+): ImpactAnalysisResponse {
+    return {
+        node: {
+            id: 'impact::repository.py::fetch',
+            name: 'fetch',
+            type: 'function',
+            qualified_name: 'repository.fetch',
+            file_path: 'repository.py',
+            line_number: 4,
+        },
+        project: 'impact',
+        revision: 1,
+        max_depth: 3,
+        relationships: ['CALLS', 'IMPORTS', 'INHERITS'],
+        semantics: 'static_reachability',
+        disclaimer:
+            'Static reachability over confirmed CALLS, IMPORTS, and INHERITS edges; indicates code that could be affected and never predicts definite runtime breakage.',
+        incoming: [
+            {
+                id: 'impact::service.py::run',
+                name: 'run',
+                type: 'function',
+                qualified_name: 'service.run',
+                file_path: 'service.py',
+                line_number: 4,
+                depth: 1,
+                relationship_types: ['CALLS'],
+                path: [
+                    {
+                        source_id: 'impact::service.py::run',
+                        target_id: 'impact::repository.py::fetch',
+                        relationship_type: 'CALLS',
+                    },
+                ],
+                reason: 'Calls repository.fetch (depth 1)',
+                confidence: 'confirmed',
+            },
+            {
+                id: 'impact::controller.py::handle',
+                name: 'handle',
+                type: 'function',
+                qualified_name: 'controller.handle',
+                file_path: 'controller.py',
+                line_number: null,
+                depth: 2,
+                relationship_types: ['CALLS'],
+                path: [
+                    {
+                        source_id: 'impact::controller.py::handle',
+                        target_id: 'impact::service.py::run',
+                        relationship_type: 'CALLS',
+                    },
+                    {
+                        source_id: 'impact::service.py::run',
+                        target_id: 'impact::repository.py::fetch',
+                        relationship_type: 'CALLS',
+                    },
+                ],
+                reason: 'Transitively depends on repository.fetch via CALLS -> CALLS (depth 2)',
+                confidence: 'confirmed',
+            },
+        ],
+        outgoing: [
+            {
+                id: 'impact::database.py::read',
+                name: 'read',
+                type: 'function',
+                qualified_name: 'database.read',
+                file_path: 'database.py',
+                line_number: 1,
+                depth: 1,
+                relationship_types: ['CALLS'],
+                path: [
+                    {
+                        source_id: 'impact::repository.py::fetch',
+                        target_id: 'impact::database.py::read',
+                        relationship_type: 'CALLS',
+                    },
+                ],
+                reason: 'Called by repository.fetch (depth 1)',
+                confidence: 'confirmed',
+            },
+        ],
+        affected_modules: [
+            {
+                id: 'impact::service.py',
+                name: 'service',
+                file_path: 'service.py',
+                min_depth: 1,
+                impacted_count: 1,
+                relationship_types: ['CALLS'],
+                reason: 'Contains or represents 1 reachable dependent(s) (min depth 1)',
+            },
+        ],
+        affected_tests: [
+            {
+                id: 'impact::tests/test_service.py::test_run',
+                name: 'test_run',
+                type: 'function',
+                qualified_name: 'tests.test_service.test_run',
+                file_path: 'tests/test_service.py',
+                line_number: 4,
+                depth: 2,
+                relationship_types: ['CALLS'],
+                path: [
+                    {
+                        source_id: 'impact::tests/test_service.py::test_run',
+                        target_id: 'impact::service.py::run',
+                        relationship_type: 'CALLS',
+                    },
+                    {
+                        source_id: 'impact::service.py::run',
+                        target_id: 'impact::repository.py::fetch',
+                        relationship_type: 'CALLS',
+                    },
+                ],
+                reason: 'Transitively depends on repository.fetch via CALLS -> CALLS (depth 2)',
+                confidence: 'confirmed',
+            },
+        ],
+        total_incoming: 2,
+        total_outgoing: 1,
+        has_more_incoming: false,
+        has_more_outgoing: false,
+        limit: 100,
+        offset: 0,
+        truncated: false,
+        summary: {
+            direct_incoming: 1,
+            indirect_incoming: 1,
+            outgoing: 1,
+            affected_modules: 1,
+            affected_tests: 1,
+        },
+        limitations: [],
+        ...overrides,
+    };
+}
+
+describe('ImpactPanel', () => {
+    beforeEach(() => {
+        useImpactStore.getState().clearAnalysis();
+        useImpactStore.setState({
+            maxDepth: 3,
+            relationships: ['CALLS', 'IMPORTS', 'INHERITS'],
+            projectRevisions: {},
+        });
+        useTreeStore.setState({
+            selectedNodeId: null,
+            nodeCache: new Map(),
+        });
+        vi.restoreAllMocks();
+    });
+
+    it('guides user when no node or non-analyzable node is selected', () => {
+        render(<ImpactPanel />);
+        expect(screen.getByText(/Select a function, method, class, or module/i)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /Analyze impact/i })).toBeDisabled();
+
+        const pkg = makeNode({ id: 'p::pkg', name: 'pkg', type: 'package' });
+        act(() => {
+            useTreeStore.setState({
+                selectedNodeId: pkg.id,
+                nodeCache: new Map([[pkg.id, pkg]]),
+            });
+        });
+        expect(screen.getByText(/applies to functions, methods, classes, and modules/i)).toBeInTheDocument();
+    });
+
+    it('renders separated sections, omits missing line numbers, navigates paths, and clears', async () => {
+        const fnNode = makeNode();
+        const focusSpy = vi.fn().mockResolvedValue(undefined);
+        useTreeStore.setState({
+            selectedNodeId: fnNode.id,
+            nodeCache: new Map([[fnNode.id, fnNode]]),
+            focusNode: focusSpy,
+        });
+        const getImpactSpy = vi
+            .spyOn(api, 'getImpact')
+            .mockResolvedValue(makeImpactPayload());
+
+        render(<ImpactPanel />);
+        fireEvent.click(screen.getByRole('button', { name: /Analyze impact/i }));
+
+        await waitFor(() => {
+            expect(
+                screen.getByRole('region', { name: 'Direct Callers / Dependents' }),
+            ).toBeInTheDocument();
+        });
+
+        expect(
+            screen.getByRole('region', { name: 'Indirect Callers / Dependents' }),
+        ).toBeInTheDocument();
+        expect(
+            screen.getByRole('region', { name: 'Outgoing Dependencies' }),
+        ).toBeInTheDocument();
+        expect(
+            screen.getByRole('region', { name: 'Affected Modules' }),
+        ).toBeInTheDocument();
+        expect(
+            screen.getByRole('region', { name: 'Potentially Affected Tests' }),
+        ).toBeInTheDocument();
+        expect(screen.getByText('Naming heuristic')).toBeInTheDocument();
+        expect(screen.getByText('rev 1')).toBeInTheDocument();
+        expect(screen.getByText(/never predicts definite runtime breakage/i)).toBeInTheDocument();
+
+        // Missing line_number on controller.py::handle must NOT render ':0' or ':null'
+        expect(screen.getByText('controller.py')).toBeInTheDocument();
+        expect(screen.queryByText('controller.py:null')).not.toBeInTheDocument();
+        expect(screen.queryByText('controller.py:0')).not.toBeInTheDocument();
+
+        // Click a path step to navigate via focusNode
+        fireEvent.click(screen.getByRole('button', { name: 'controller.py::handle' }));
+        expect(focusSpy).toHaveBeenCalledWith('impact::controller.py::handle');
+
+        // Filter change triggers new analysis with updated depth/relationships
+        fireEvent.change(screen.getByLabelText('Depth'), { target: { value: '1' } });
+        await waitFor(() => {
+            expect(getImpactSpy).toHaveBeenCalledWith(
+                fnNode.id,
+                expect.objectContaining({ maxDepth: 1 }),
+            );
+        });
+
+        // Clear resets results
+        fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+        expect(
+            screen.queryByRole('region', { name: 'Direct Callers / Dependents' }),
+        ).not.toBeInTheDocument();
+    });
+
+    it('displays empty, truncated, and unavailable retry states', async () => {
+        const fnNode = makeNode();
+        useTreeStore.setState({
+            selectedNodeId: fnNode.id,
+            nodeCache: new Map([[fnNode.id, fnNode]]),
+        });
+
+        const spy = vi
+            .spyOn(api, 'getImpact')
+            .mockRejectedValueOnce(new ApiError(503, 'Neo4j unavailable'))
+            .mockResolvedValueOnce(
+                makeImpactPayload({
+                    incoming: [],
+                    outgoing: [],
+                    affected_modules: [],
+                    affected_tests: [],
+                    total_incoming: 0,
+                    total_outgoing: 0,
+                    truncated: true,
+                }),
+            );
+
+        render(<ImpactPanel />);
+        fireEvent.click(screen.getByRole('button', { name: /Analyze impact/i }));
+
+        await waitFor(() => {
+            expect(screen.getByRole('alert')).toHaveTextContent(/Neo4j unavailable/i);
+        });
+
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        await waitFor(() => {
+            expect(screen.getByText(/Results truncated/i)).toBeInTheDocument();
+        });
+        expect(
+            screen.getByText(/No statically reachable dependents or dependencies found/i),
+        ).toBeInTheDocument();
+        expect(spy).toHaveBeenCalledTimes(2);
+    });
+});

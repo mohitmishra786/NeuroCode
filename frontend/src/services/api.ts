@@ -10,6 +10,12 @@ import {
     ReferencesResponse,
     GraphNode,
     ProjectTreeNode,
+    ImpactAnalysisResponse,
+    ImpactRelationshipType,
+    CallersResponse,
+    CalleesResponse,
+    DependencyPathResponse,
+    AffectedTestsResponse,
     isValidApiNode,
     isValidSearchResponse,
     isValidRootNodesResponse,
@@ -348,6 +354,119 @@ export const api = {
      */
     async healthCheck(): Promise<{ status: string; version: string; neo4j: string }> {
         return fetchJson(`${API_BASE}/health`);
+    },
+
+    /**
+     * Bounded static change-impact analysis for a node
+     */
+    async getImpact(
+        nodeId: string,
+        options?: {
+            maxDepth?: number;
+            relationships?: readonly ImpactRelationshipType[];
+            project?: string;
+            limit?: number;
+            offset?: number;
+            signal?: AbortSignal;
+        },
+    ): Promise<ImpactAnalysisResponse> {
+        const encodedId = nodeId.split('/').map(encodeURIComponent).join('/');
+        const params = new URLSearchParams();
+        if (options?.maxDepth !== undefined) {
+            params.set('max_depth', String(options.maxDepth));
+        }
+        if (options?.relationships && options.relationships.length > 0) {
+            params.set('relationships', options.relationships.join(','));
+        }
+        if (options?.project) {
+            params.set('project', options.project);
+        }
+        if (options?.limit !== undefined) {
+            params.set('limit', String(options.limit));
+        }
+        if (options?.offset !== undefined) {
+            params.set('offset', String(options.offset));
+        }
+        const qs = params.toString();
+        const url = `${API_BASE}/graph/impact/${encodedId}${qs ? `?${qs}` : ''}`;
+        return fetchJson<ImpactAnalysisResponse>(url, { signal: options?.signal });
+    },
+
+    async getCallers(
+        nodeId: string,
+        options?: { maxDepth?: number; limit?: number; offset?: number; signal?: AbortSignal },
+    ): Promise<CallersResponse> {
+        const encodedId = nodeId.split('/').map(encodeURIComponent).join('/');
+        const params = new URLSearchParams();
+        if (options?.maxDepth !== undefined) params.set('max_depth', String(options.maxDepth));
+        if (options?.limit !== undefined) params.set('limit', String(options.limit));
+        if (options?.offset !== undefined) params.set('offset', String(options.offset));
+        const qs = params.toString();
+        return fetchJson<CallersResponse>(
+            `${API_BASE}/graph/callers/${encodedId}${qs ? `?${qs}` : ''}`,
+            { signal: options?.signal },
+        );
+    },
+
+    async getCallees(
+        nodeId: string,
+        options?: { maxDepth?: number; limit?: number; offset?: number; signal?: AbortSignal },
+    ): Promise<CalleesResponse> {
+        const encodedId = nodeId.split('/').map(encodeURIComponent).join('/');
+        const params = new URLSearchParams();
+        if (options?.maxDepth !== undefined) params.set('max_depth', String(options.maxDepth));
+        if (options?.limit !== undefined) params.set('limit', String(options.limit));
+        if (options?.offset !== undefined) params.set('offset', String(options.offset));
+        const qs = params.toString();
+        return fetchJson<CalleesResponse>(
+            `${API_BASE}/graph/callees/${encodedId}${qs ? `?${qs}` : ''}`,
+            { signal: options?.signal },
+        );
+    },
+
+    async getDependencyPath(
+        fromId: string,
+        toId: string,
+        options?: {
+            maxDepth?: number;
+            relationships?: readonly ImpactRelationshipType[];
+            signal?: AbortSignal;
+        },
+    ): Promise<DependencyPathResponse> {
+        const params = new URLSearchParams({ from: fromId, to: toId });
+        if (options?.maxDepth !== undefined) params.set('max_depth', String(options.maxDepth));
+        if (options?.relationships && options.relationships.length > 0) {
+            params.set('relationships', options.relationships.join(','));
+        }
+        return fetchJson<DependencyPathResponse>(
+            `${API_BASE}/graph/dependency-path?${params.toString()}`,
+            { signal: options?.signal },
+        );
+    },
+
+    async getAffectedTests(
+        nodeId: string,
+        options?: {
+            maxDepth?: number;
+            relationships?: readonly ImpactRelationshipType[];
+            limit?: number;
+            offset?: number;
+            signal?: AbortSignal;
+        },
+    ): Promise<AffectedTestsResponse> {
+        const encodedId = nodeId.split('/').map(encodeURIComponent).join('/');
+        const params = new URLSearchParams();
+        if (options?.maxDepth !== undefined) params.set('max_depth', String(options.maxDepth));
+        if (options?.relationships && options.relationships.length > 0) {
+            params.set('relationships', options.relationships.join(','));
+        }
+        if (options?.limit !== undefined) params.set('limit', String(options.limit));
+        if (options?.offset !== undefined) params.set('offset', String(options.offset));
+        const qs = params.toString();
+        return fetchJson<AffectedTestsResponse>(
+            `${API_BASE}/graph/affected-tests/${encodedId}${qs ? `?${qs}` : ''}`,
+            { signal: options?.signal },
+        );
     },
 };
 

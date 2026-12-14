@@ -6,6 +6,7 @@ import { useEffect, useState, useCallback } from 'react';
 import { TreeGraph } from '@/components/TreeGraph';
 import { SearchBar } from '@/components/SearchBar';
 import { NodeInfoPanel } from '@/components/NodeInfoPanel';
+import { ImpactPanel } from '@/components/ImpactPanel';
 import { Breadcrumbs } from '@/components/Breadcrumbs';
 import { ControlPanel } from '@/components/ControlPanel';
 import { ThemeToggle } from '@/components/ThemeToggle';
@@ -170,6 +171,7 @@ function App() {
                 </div>
                 <aside className="sidebar">
                     <NodeInfoPanel />
+                    <ImpactPanel />
                 </aside>
             </main>
         </div>

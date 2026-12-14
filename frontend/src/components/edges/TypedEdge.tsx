@@ -11,6 +11,7 @@
 import { memo } from 'react';
 import { EdgeProps, getBezierPath, EdgeLabelRenderer } from 'reactflow';
 import { EdgeType } from '@/types/graph.types';
+import { useImpactStore } from '@/stores/impactStore';
 
 interface TypedEdgeData {
     edgeType?: EdgeType;
@@ -57,6 +58,8 @@ const EDGE_STYLES: Record<EdgeType, EdgeStyleConfig> = {
 
 function TypedEdgeComponent({
     id,
+    source,
+    target,
     sourceX,
     sourceY,
     targetX,
@@ -71,6 +74,13 @@ function TypedEdgeComponent({
     const edgeType = data?.edgeType || 'contains';
     const color = EDGE_COLORS[edgeType];
     const edgeStyle = EDGE_STYLES[edgeType];
+    const edgePairKey = `${source}->${target}`;
+    const isImpactHighlighted = useImpactStore((state) =>
+        state.highlightedEdgePairs.has(edgePairKey),
+    );
+    const isFocusedPathEdge = useImpactStore((state) =>
+        state.focusedEdgePairs.has(edgePairKey),
+    );
 
     const [edgePath, labelX, labelY] = getBezierPath({
         sourceX,
@@ -96,15 +106,25 @@ function TypedEdgeComponent({
 
             <path
                 id={id}
-                className={`typed-edge typed-edge-${edgeType} ${selected ? 'selected' : ''}`}
+                className={`typed-edge typed-edge-${edgeType} ${selected ? 'selected' : ''} ${isImpactHighlighted ? 'impact-highlighted' : ''} ${isFocusedPathEdge ? 'impact-path-focused' : ''}`}
                 d={edgePath}
                 style={{
                     ...style,
                     stroke: color,
-                    strokeWidth: selected ? edgeStyle.strokeWidth + 1 : edgeStyle.strokeWidth,
+                    strokeWidth:
+                        selected || isFocusedPathEdge
+                            ? edgeStyle.strokeWidth + 1.5
+                            : isImpactHighlighted
+                              ? edgeStyle.strokeWidth + 0.75
+                              : edgeStyle.strokeWidth,
                     strokeDasharray: edgeStyle.strokeDasharray,
                     fill: 'none',
-                    filter: selected ? `drop-shadow(0 0 4px ${color})` : undefined,
+                    filter:
+                        selected || isFocusedPathEdge
+                            ? `drop-shadow(0 0 5px ${color})`
+                            : isImpactHighlighted
+                              ? `drop-shadow(0 0 3px ${color})`
+                              : undefined,
                 }}
                 markerEnd={markerEnd}
             />

@@ -10,6 +10,7 @@
 
 import { useEffect, useRef, useCallback, useState } from 'react';
 import { useTreeStore } from '@/stores/treeStore';
+import { useImpactStore } from '@/stores/impactStore';
 
 type MessageHandler = (data: unknown) => void;
 
@@ -65,6 +66,8 @@ export function createRevisionTracker(): RevisionTracker {
 export interface MessageActions {
     applyGraphUpdate: (affected: string[], revision: number) => void | Promise<void>;
     refreshAfterReconnect: () => void | Promise<void>;
+    onProjectRevision?: (project: string, revision: number) => void;
+    onRevisionsSynced?: (revisions: Record<string, number>) => void;
 }
 
 export interface MessageOutcome {
@@ -114,6 +117,7 @@ export function processServerMessage(
             tracker.revisions[project] = revision;
             outcome.handled = true;
             outcome.latestRevision = revision;
+            actions.onProjectRevision?.(project, revision);
             void actions.applyGraphUpdate(data.affected_modules ?? [], revision);
             return outcome;
         }
@@ -126,6 +130,7 @@ export function processServerMessage(
                     tracker.revisions[project.id] = project.revision ?? 0;
                 }
                 tracker.initialized = true;
+                actions.onRevisionsSynced?.({ ...tracker.revisions });
                 outcome.handled = true;
                 return outcome;
             }
@@ -153,6 +158,7 @@ export function processServerMessage(
                     delete tracker.revisions[id];
                 }
             }
+            actions.onRevisionsSynced?.({ ...tracker.revisions });
             if (outcome.missedProjects.length > 0) {
                 outcome.latestRevision = latest;
                 void actions.refreshAfterReconnect();
@@ -242,6 +248,10 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
                         applyGraphUpdate: (affected, revision) =>
                             applyGraphUpdate(affected, revision),
                         refreshAfterReconnect: () => runRecovery(),
+                        onProjectRevision: (project, revision) =>
+                            useImpactStore.getState().handleProjectRevision(project, revision),
+                        onRevisionsSynced: (revisions) =>
+                            useImpactStore.getState().syncProjectRevisions(revisions),
                     });
 
                     switch (data.type) {

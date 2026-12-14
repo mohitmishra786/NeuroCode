@@ -691,4 +691,28 @@ describe('useTreeStore', () => {
             expect(error).toContain('Network error');
         });
     });
+
+    describe('focusNode ancestor expansion', () => {
+        it('expands uncached ancestors top-down including self-inclusive ancestor lists', async () => {
+            useTreeStore.getState().reset();
+            await useTreeStore.getState().loadRootNodes();
+
+            const { api } = await import('@/services/api');
+            vi.mocked(api.getNodeAncestors).mockResolvedValueOnce([
+                { id: 'proj', name: 'proj', type: 'unknown', childCount: 1, isExpanded: false },
+                { id: 'pkg1', name: 'pkg1', type: 'package', childCount: 1, isExpanded: false },
+                { id: 'cls1', name: 'cls1', type: 'class', childCount: 0, isExpanded: false },
+            ]);
+            vi.mocked(api.expandNode).mockResolvedValueOnce({
+                children: [
+                    { id: 'cls1', name: 'cls1', type: 'class', childCount: 0, isExpanded: false },
+                ],
+                outgoing: [],
+            });
+
+            await useTreeStore.getState().focusNode('cls1');
+            expect(useTreeStore.getState().selectedNodeId).toBe('cls1');
+            expect(useTreeStore.getState().expandedIds.has('pkg1')).toBe(true);
+        });
+    });
 });
