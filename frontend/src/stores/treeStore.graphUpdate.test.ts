@@ -13,6 +13,9 @@ import type { GraphNode } from '@/types/graph.types';
 const mocks = vi.hoisted(() => ({
     expandNode: vi.fn(),
     getRootNodes: vi.fn(),
+    getNode: vi.fn(),
+    getNodeAncestors: vi.fn(),
+    search: vi.fn(),
     deleteChildren: vi.fn(),
     deleteNode: vi.fn(),
     clear: vi.fn(),
@@ -32,8 +35,9 @@ vi.mock('@/services/api', () => ({
     api: {
         getRootNodes: (...args: unknown[]) => mocks.getRootNodes(...args),
         expandNode: (...args: unknown[]) => mocks.expandNode(...args),
-        getNodeAncestors: vi.fn().mockResolvedValue([]),
-        search: vi.fn().mockResolvedValue({ results: [] }),
+        getNode: (...args: unknown[]) => mocks.getNode(...args),
+        getNodeAncestors: (...args: unknown[]) => mocks.getNodeAncestors(...args),
+        search: (...args: unknown[]) => mocks.search(...args),
     },
 }));
 
@@ -52,6 +56,11 @@ vi.mock('@/services/cache', () => ({
 async function freshStore() {
     mocks.getRootNodes.mockResolvedValue(rootNodes);
     mocks.expandNode.mockResolvedValue({ children: pkgChildren, outgoing: [] });
+    mocks.getNode.mockImplementation(async (id: string) => ({
+        id, name: id, type: 'module', childCount: 0,
+    }));
+    mocks.getNodeAncestors.mockResolvedValue([]);
+    mocks.search.mockResolvedValue({ results: [] });
     mocks.deleteChildren.mockResolvedValue(undefined);
     mocks.deleteNode.mockResolvedValue(undefined);
     mocks.clear.mockResolvedValue(undefined);
@@ -145,5 +154,140 @@ describe('refreshAfterReconnect', () => {
         expect(after.nodeCache.has('proj::pkg1::fn1')).toBe(true);
         // Selection survived the recovery.
         expect(after.selectedNodeId).toBe('proj::pkg1::fn1');
+    });
+});
+
+describe('live reconciliation scenarios', () => {
+    beforeEach(freshStore);
+
+    it('adds newly created root modules to the rendered graph', async () => {
+        const before = useTreeStore.getState().nodes.length;
+
+        // The server now reports a brand new root module.
+        mocks.getRootNodes.mockResolvedValue([
+            ...rootNodes,
+            { id: 'proj::fresh.py', name: 'fresh', type: 'module', childCount: 0 } as GraphNode,
+        ]);
+        await useTreeStore.getState().applyGraphUpdate(['proj::mod1'], 20);
+
+        const after = useTreeStore.getState();
+        expect(after.nodes.some(n => n.id === 'proj::fresh.py')).toBe(true);
+        expect(after.nodes.length).toBe(before + 1);
+        expect(after.nodeCache.has('proj::fresh.py')).toBe(true);
+    });
+
+    it('removes deleted roots from rendering and cache', async () => {
+        // The server no longer reports mod1.
+        mocks.getRootNodes.mockResolvedValue([rootNodes[0]]);
+        await useTreeStore.getState().applyGraphUpdate(['proj::mod1'], 21);
+
+        const after = useTreeStore.getState();
+        expect(after.nodes.some(n => n.id === 'proj::mod1')).toBe(false);
+        expect(after.nodeCache.has('proj::mod1')).toBe(false);
+    });
+
+    it('shows new children under an expanded package after a rename', async () => {
+        const store = useTreeStore.getState();
+        await store.expandNode('proj::pkg1');
+
+        // A file inside the package was renamed: the affected set contains
+        // the old and the new module; the parent listing is refreshed.
+        mocks.expandNode.mockImplementation(async (id: string) => {
+            if (id === 'proj::pkg1') {
+                return {
+                    children: [
+                        { id: 'proj::pkg1::cls1', name: 'Class1', type: 'class', childCount: 2 } as GraphNode,
+                        { id: 'proj::pkg1::renamed.py', name: 'renamed', type: 'module', childCount: 0 } as GraphNode,
+                    ],
+                    outgoing: [],
+                };
+            }
+            return { children: [], outgoing: [] };
+        });
+        mocks.getNode.mockImplementation(async (id: string) => {
+            if (id === 'proj::pkg1::fn1') {
+                const { ApiError } = await import('@/types/errors');
+                throw new ApiError(404, 'Node not found');
+            }
+            return { id, name: id, type: 'module', childCount: 0 };
+        });
+
+        await useTreeStore.getState().applyGraphUpdate(
+            ['proj::pkg1::fn1', 'proj::pkg1::renamed.py'], 22,
+        );
+
+        const after = useTreeStore.getState();
+        // No duplicates: the old (deleted) child is gone, the new one shows.
+        expect(after.nodes.filter(n => n.id === 'proj::pkg1::fn1')).toEqual([]);
+        expect(after.nodes.some(n => n.id === 'proj::pkg1::renamed.py')).toBe(true);
+        expect(after.expandedIds.has('proj::pkg1')).toBe(true);
+    });
+
+    it('keeps nested expanded branches expanded across a method edit', async () => {
+        const store = useTreeStore.getState();
+        await store.expandNode('proj::pkg1');
+        // Expand the class under the module (nested level).
+        mocks.expandNode.mockImplementation(async (id: string) => {
+            if (id === 'proj::pkg1') {
+                return {
+                    children: [
+                        { id: 'proj::pkg1::cls1', name: 'Class1', type: 'class', childCount: 1 } as GraphNode,
+                    ],
+                    outgoing: [],
+                };
+            }
+            if (id === 'proj::pkg1::cls1') {
+                return {
+                    children: [
+                        { id: 'proj::pkg1::cls1::run', name: 'run', type: 'function', childCount: 0 } as GraphNode,
+                    ],
+                    outgoing: [],
+                };
+            }
+            return { children: [], outgoing: [] };
+        });
+        await store.expandNode('proj::pkg1::cls1');
+        expect(useTreeStore.getState().expandedIds.has('proj::pkg1::cls1')).toBe(true);
+
+        // The module's file is edited (method changed server-side).
+        await useTreeStore.getState().applyGraphUpdate(['proj::pkg1'], 23);
+
+        const after = useTreeStore.getState();
+        expect(after.expandedIds.has('proj::pkg1')).toBe(true);
+        expect(after.expandedIds.has('proj::pkg1::cls1')).toBe(true);
+        expect(after.nodeCache.has('proj::pkg1::cls1::run')).toBe(true);
+    });
+
+    it('serializes rapid consecutive updates into a correct final graph', async () => {
+        const store = useTreeStore.getState();
+        await store.expandNode('proj::pkg1');
+
+        let round = 0;
+        mocks.expandNode.mockImplementation(async (id: string) => {
+            round += 1;
+            return {
+                children: [
+                    ...pkgChildren,
+                    {
+                        id: `proj::pkg1::fn${round}`,
+                        name: `function${round}`,
+                        type: 'function',
+                        childCount: 0,
+                    } as GraphNode,
+                ],
+                outgoing: [],
+            };
+        });
+
+        // Two updates arrive back to back; both must apply in order.
+        const first = useTreeStore.getState().applyGraphUpdate(['proj::pkg1'], 24);
+        const second = useTreeStore.getState().applyGraphUpdate(['proj::pkg1'], 25);
+        await Promise.all([first, second]);
+
+        const after = useTreeStore.getState();
+        expect(after.graphRevision).toBe(25);
+        // Both added children exist; no partial state survived.
+        expect(after.nodeCache.has('proj::pkg1::fn1')).toBe(true);
+        expect(after.nodeCache.has('proj::pkg1::fn2')).toBe(true);
     });
 });

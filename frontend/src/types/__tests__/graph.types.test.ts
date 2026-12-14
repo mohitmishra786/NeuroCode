@@ -104,6 +104,26 @@ describe('isValidApiNode', () => {
         expect(isValidApiNode({ id: 'test', name: 'test', type: 'invalid' })).toBe(false);
         expect(isValidApiNode({ id: 'test', name: 'test', type: 'class', child_count: 'five' })).toBe(false);
     });
+
+    it('should accept backend null optional fields (real /graph/root payload)', () => {
+        // The FastAPI NodeResponse serializes absent optionals as null.
+        const backendNode: unknown = {
+            id: 'e2e-live::demo_pkg',
+            name: 'demo_pkg',
+            type: 'package',
+            qualified_name: 'demo_pkg',
+            line_number: null,
+            docstring: 'Demo package.',
+            child_count: 5,
+            is_async: null,
+            is_method: null,
+            is_abstract: null,
+            complexity: null,
+            return_type: null,
+            type_hint: null,
+        };
+        expect(isValidApiNode(backendNode)).toBe(true);
+    });
 });
 
 describe('isValidSearchResult', () => {

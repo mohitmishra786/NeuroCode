@@ -263,33 +263,40 @@ export interface ProjectTreeNode {
 export function isValidApiNode(value: unknown): value is ApiNode {
     if (typeof value !== 'object' || value === null) return false;
     const node = value as Record<string, unknown>;
+    // The backend serializes absent optional fields as JSON null; treat
+    // null like undefined for every optional field.
+    const absentable = (v: unknown, type: 'string' | 'number' | 'boolean') =>
+        v === undefined || v === null || typeof v === type;
     return (
         typeof node.id === 'string' &&
         typeof node.name === 'string' &&
         isValidNodeType(node.type) &&
-        (node.qualified_name === undefined || typeof node.qualified_name === 'string') &&
-        (node.line_number === undefined || typeof node.line_number === 'number') &&
-        (node.docstring === undefined || typeof node.docstring === 'string') &&
+        absentable(node.qualified_name, 'string') &&
+        absentable(node.line_number, 'number') &&
+        absentable(node.docstring, 'string') &&
         typeof node.child_count === 'number' &&
-        (node.is_async === undefined || typeof node.is_async === 'boolean') &&
-        (node.is_method === undefined || typeof node.is_method === 'boolean') &&
-        (node.is_abstract === undefined || typeof node.is_abstract === 'boolean') &&
-        (node.complexity === undefined || typeof node.complexity === 'number') &&
-        (node.return_type === undefined || typeof node.return_type === 'string') &&
-        (node.type_hint === undefined || typeof node.type_hint === 'string')
+        absentable(node.is_async, 'boolean') &&
+        absentable(node.is_method, 'boolean') &&
+        absentable(node.is_abstract, 'boolean') &&
+        absentable(node.complexity, 'number') &&
+        absentable(node.return_type, 'string') &&
+        absentable(node.type_hint, 'string')
     );
 }
 
 export function isValidSearchResult(value: unknown): value is SearchResult {
     if (typeof value !== 'object' || value === null) return false;
     const result = value as Record<string, unknown>;
+    // Backend nulls are equivalent to absent optional fields.
+    const absentable = (v: unknown, type: 'string' | 'number') =>
+        v === undefined || v === null || typeof v === type;
     return (
         typeof result.id === 'string' &&
         typeof result.name === 'string' &&
         isValidNodeType(result.type) &&
-        (result.qualified_name === undefined || typeof result.qualified_name === 'string') &&
-        (result.line_number === undefined || typeof result.line_number === 'number') &&
-        (result.docstring === undefined || typeof result.docstring === 'string') &&
+        absentable(result.qualified_name, 'string') &&
+        absentable(result.line_number, 'number') &&
+        absentable(result.docstring, 'string') &&
         typeof result.score === 'number'
     );
 }

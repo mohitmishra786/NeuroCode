@@ -12,7 +12,8 @@
         "type-check": "tsc --noEmit -p tsconfig.app.json",
         "test": "vitest",
         "test:ui": "vitest --ui",
-        "test:coverage": "vitest --coverage"
+        "test:coverage": "vitest --coverage",
+        "test:e2e": "node e2e/live-graph.mjs"
     },
     "dependencies": {
         "@types/dagre": "^0.7.54",
@@ -39,6 +40,7 @@
         "eslint-plugin-react-refresh": "^0.5.3",
         "globals": "^17.7.0",
         "jsdom": "^29.1.1",
+        "playwright": "^1.66.0",
         "postcss": "^8.5.23",
         "typescript": "~6.0.3",
         "typescript-eslint": "^8.65.0",

@@ -13,6 +13,12 @@ import { useTreeStore } from '@/stores/treeStore';
 
 type MessageHandler = (data: unknown) => void;
 
+/** Derive the WebSocket URL from the configured API base. */
+function defaultWebSocketUrl(): string {
+    const base = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+    return `${base.replace(/^http/, 'ws')}/ws`;
+}
+
 interface UseWebSocketOptions {
     url?: string;
     onMessage?: MessageHandler;
@@ -162,7 +168,7 @@ export function processServerMessage(
 
 export function useWebSocket(options: UseWebSocketOptions = {}) {
     const {
-        url = 'ws://localhost:8000/ws',
+        url = defaultWebSocketUrl(),
         onMessage,
         reconnectInterval = 3000,
         maxReconnectAttempts = 10,
