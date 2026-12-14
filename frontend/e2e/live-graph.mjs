@@ -378,9 +378,6 @@ async function main() {
   const utilsInit = `${WORK}/demo_pkg/utils/__init__.py`;
   // Add a module to utils while it is expanded; it must appear under
   // demo_pkg/utils (already expanded), and no second root may appear.
-  const rootNodesBefore = await page.evaluate(
-    () => document.querySelectorAll('.react-flow__node').length,
-  );
   writeFileSync(
     `${WORK}/demo_pkg/utils/extra.py`,
     'def extra_util() -> int:\n    return 5\n',
