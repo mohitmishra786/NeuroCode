@@ -213,11 +213,14 @@
     "start_id": "impact::models.py::SqlRepo",
     "relationships": ["CALLS", "INHERITS"],
     "incoming_depth_1_ids": [
-      "impact::model_user.py::open_repo",
-      "impact::models.py::SqlRepo::query"
+      "impact::model_user.py::open_repo"
     ],
     "outgoing_depth_1_ids": [
       "impact::models.py::BaseRepo"
+    ],
+    "owned_method_target_id": "impact::models.py::SqlRepo::execute",
+    "owned_method_incoming_depth_1_ids": [
+      "impact::models.py::SqlRepo::query"
     ]
   },
   "module_ownership_expansion": {

@@ -211,6 +211,17 @@ class Neo4jClient(LoggerMixin):
                 finally:
                     self._transaction.reset(token)
 
+    @asynccontextmanager
+    async def graph_read(self) -> AsyncIterator[None]:
+        """Read graph state and revision from one isolated snapshot transaction."""
+        async with self.session() as session:
+            async with await session.begin_transaction(timeout=self._settings.query_timeout) as tx:
+                token = self._transaction.set(tx)
+                try:
+                    yield
+                finally:
+                    self._transaction.reset(token)
+
     async def execute_query(
         self,
         query: str,
@@ -1840,4 +1851,125 @@ class Neo4jClient(LoggerMixin):
         """
         result = await self.execute_query(query, {"node_id": node_id})
         return result[0]["connections"] if result else []
+
+    # ------------------------------------------------------------------
+    # Impact analysis queries (bounded, project-scoped)
+    # ------------------------------------------------------------------
+
+    async def get_impact_node(self, node_id: str) -> dict[str, Any] | None:
+        """Fetch basic node metadata needed for impact analysis validation."""
+        query = """
+        MATCH (n {id: $node_id})
+        RETURN n.id AS id,
+               n.name AS name,
+               labels(n) AS labels,
+               n.qualified_name AS qualified_name,
+               n.path AS path,
+               n.line_number AS line_number
+        LIMIT 1
+        """
+        results = await self.execute_query(query, {"node_id": node_id})
+        return results[0] if results else None
+
+    async def get_structural_children_frontier(
+        self,
+        frontier_ids: list[str],
+        project_key: str,
+        limit: int = 2000,
+    ) -> list[dict[str, Any]]:
+        """Single-hop structural ownership edges (CONTAINS|DEFINES) within one project."""
+        if not frontier_ids:
+            return []
+        query = """
+        MATCH (parent)-[r:CONTAINS|DEFINES]->(child)
+        WHERE parent.id IN $frontier_ids
+          AND child.id STARTS WITH $prefix
+        RETURN DISTINCT parent.id AS source_id,
+               child.id AS target_id,
+               type(r) AS rel_type,
+               labels(child) AS labels
+        ORDER BY source_id, target_id, rel_type
+        LIMIT $limit
+        """
+        return await self.execute_query(
+            query,
+            {
+                "frontier_ids": frontier_ids,
+                "prefix": f"{project_key}::",
+                "limit": limit,
+            },
+        )
+
+    async def get_dependency_frontier(
+        self,
+        frontier_ids: list[str],
+        visited_ids: list[str],
+        project_key: str,
+        rel_types: list[str],
+        direction: str,
+        limit: int = 5000,
+    ) -> list[dict[str, Any]]:
+        """
+        Single-hop bounded dependency expansion within a single project.
+
+        Uses stored relationship directions:
+        - ``incoming``: ``(neighbor)-[r]->(frontier)`` (dependents / callers)
+        - ``outgoing``: ``(frontier)-[r]->(neighbor)`` (dependencies / callees)
+        """
+        if not frontier_ids or not rel_types:
+            return []
+        prefix = f"{project_key}::"
+        if direction == "incoming":
+            query = """
+            MATCH (neighbor)-[r:CALLS|IMPORTS|INHERITS]->(target)
+            WHERE target.id IN $frontier_ids
+              AND neighbor.id STARTS WITH $prefix
+              AND type(r) IN $rel_types
+              AND NOT neighbor.id IN $visited_ids
+            RETURN DISTINCT neighbor.id AS node_id,
+                   neighbor.name AS name,
+                   labels(neighbor) AS labels,
+                   neighbor.qualified_name AS qualified_name,
+                   neighbor.path AS path,
+                   neighbor.line_number AS line_number,
+                   neighbor.id AS source_id,
+                   target.id AS target_id,
+                   type(r) AS rel_type,
+                   target.id AS via_id
+            ORDER BY node_id, rel_type, via_id
+            LIMIT $limit
+            """
+        elif direction == "outgoing":
+            query = """
+            MATCH (source)-[r:CALLS|IMPORTS|INHERITS]->(neighbor)
+            WHERE source.id IN $frontier_ids
+              AND neighbor.id STARTS WITH $prefix
+              AND type(r) IN $rel_types
+              AND NOT neighbor.id IN $visited_ids
+            RETURN DISTINCT neighbor.id AS node_id,
+                   neighbor.name AS name,
+                   labels(neighbor) AS labels,
+                   neighbor.qualified_name AS qualified_name,
+                   neighbor.path AS path,
+                   neighbor.line_number AS line_number,
+                   source.id AS source_id,
+                   neighbor.id AS target_id,
+                   type(r) AS rel_type,
+                   source.id AS via_id
+            ORDER BY node_id, rel_type, via_id
+            LIMIT $limit
+            """
+        else:
+            raise ValueError(f"Unsupported traversal direction: {direction}")
+
+        return await self.execute_query(
+            query,
+            {
+                "frontier_ids": frontier_ids,
+                "visited_ids": visited_ids,
+                "prefix": prefix,
+                "rel_types": rel_types,
+                "limit": limit,
+            },
+        )
 

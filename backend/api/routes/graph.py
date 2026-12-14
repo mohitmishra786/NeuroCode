@@ -16,6 +16,22 @@ from pydantic import BaseModel, Field, field_validator
 
 from api.dependencies import require_neo4j_client
 from api.path_security import validate_parse_directory
+from graph_db.impact_service import (
+    DEFAULT_CALL_DEPTH,
+    DEFAULT_IMPACT_DEPTH,
+    DEFAULT_LIMIT,
+    DEFAULT_PATH_DEPTH,
+    MAX_DEPTH,
+    MAX_LIMIT,
+    AffectedTestsResponse,
+    CalleesResponse,
+    CallersResponse,
+    DependencyPathResponse,
+    ImpactAnalysisResponse,
+    ImpactNotFoundError,
+    ImpactValidationError,
+    impact_service,
+)
 from graph_db.ingest import IncompleteIngestionError, is_package_dir, store_project_index
 from graph_db.neo4j_client import Neo4jClient
 from merkle.change_detector import ChangeDetector, ChangeSet
@@ -665,6 +681,178 @@ async def get_node(
         raise
     except Exception as e:
         logger.error("get_node_failed", node_id=node_id, error=str(e))
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+def _resolve_relationship_param(
+    relationships: str | None, relationship: str | None
+) -> str | None:
+    if relationships is not None and relationship is not None:
+        return f"{relationships},{relationship}"
+    return relationships if relationships is not None else relationship
+
+
+@router.get("/impact/{node_id:path}", response_model=ImpactAnalysisResponse)
+async def get_node_impact(
+    node_id: str,
+    max_depth: int = Query(default=DEFAULT_IMPACT_DEPTH, ge=1, le=MAX_DEPTH),
+    relationships: str | None = Query(
+        default=None,
+        description="Comma-separated relationship filter: CALLS,IMPORTS,INHERITS",
+    ),
+    relationship: str | None = Query(
+        default=None,
+        description="Optional alias for relationships filter",
+    ),
+    project: str | None = Query(
+        default=None,
+        description="Expected project key; rejects mismatched nodes",
+    ),
+    limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
+    offset: int = Query(default=0, ge=0),
+    client: Neo4jClient = Depends(get_client),
+) -> ImpactAnalysisResponse:
+    """Analyze bounded static reachability (incoming dependents & outgoing deps)."""
+    rel_filter = _resolve_relationship_param(relationships, relationship)
+    try:
+        return await impact_service.analyze_impact(
+            client,
+            node_id,
+            max_depth=max_depth,
+            relationships=rel_filter,
+            project=project,
+            limit=limit,
+            offset=offset,
+        )
+    except ImpactNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ImpactValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error("impact_analysis_failed", node_id=node_id, error=str(e))
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/callers/{node_id:path}", response_model=CallersResponse)
+async def get_node_callers(
+    node_id: str,
+    max_depth: int = Query(default=DEFAULT_CALL_DEPTH, ge=1, le=MAX_DEPTH),
+    project: str | None = Query(default=None),
+    limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
+    offset: int = Query(default=0, ge=0),
+    client: Neo4jClient = Depends(get_client),
+) -> CallersResponse:
+    """Get incoming CALLS paths for a node (direct callers by default)."""
+    try:
+        return await impact_service.get_callers(
+            client,
+            node_id,
+            max_depth=max_depth,
+            project=project,
+            limit=limit,
+            offset=offset,
+        )
+    except ImpactNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ImpactValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error("get_callers_failed", node_id=node_id, error=str(e))
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/callees/{node_id:path}", response_model=CalleesResponse)
+async def get_node_callees(
+    node_id: str,
+    max_depth: int = Query(default=DEFAULT_CALL_DEPTH, ge=1, le=MAX_DEPTH),
+    project: str | None = Query(default=None),
+    limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
+    offset: int = Query(default=0, ge=0),
+    client: Neo4jClient = Depends(get_client),
+) -> CalleesResponse:
+    """Get outgoing CALLS paths for a node (direct callees by default)."""
+    try:
+        return await impact_service.get_callees(
+            client,
+            node_id,
+            max_depth=max_depth,
+            project=project,
+            limit=limit,
+            offset=offset,
+        )
+    except ImpactNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ImpactValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error("get_callees_failed", node_id=node_id, error=str(e))
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/dependency-path", response_model=DependencyPathResponse)
+async def get_dependency_path(
+    from_id: str = Query(..., alias="from", description="Start canonical node ID"),
+    to_id: str = Query(..., alias="to", description="Target canonical node ID"),
+    max_depth: int = Query(default=DEFAULT_PATH_DEPTH, ge=1, le=MAX_DEPTH),
+    relationships: str | None = Query(default=None),
+    relationship: str | None = Query(default=None),
+    project: str | None = Query(default=None),
+    client: Neo4jClient = Depends(get_client),
+) -> DependencyPathResponse:
+    """Find shortest deterministic directed dependency path between two nodes."""
+    rel_filter = _resolve_relationship_param(relationships, relationship)
+    try:
+        return await impact_service.get_dependency_path(
+            client,
+            from_id,
+            to_id,
+            max_depth=max_depth,
+            relationships=rel_filter,
+            project=project,
+        )
+    except ImpactNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ImpactValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(
+            "dependency_path_failed",
+            from_id=from_id,
+            to_id=to_id,
+            error=str(e),
+        )
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/affected-tests/{node_id:path}", response_model=AffectedTestsResponse)
+async def get_affected_tests(
+    node_id: str,
+    max_depth: int = Query(default=DEFAULT_IMPACT_DEPTH, ge=1, le=MAX_DEPTH),
+    relationships: str | None = Query(default=None),
+    relationship: str | None = Query(default=None),
+    project: str | None = Query(default=None),
+    limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
+    offset: int = Query(default=0, ge=0),
+    client: Neo4jClient = Depends(get_client),
+) -> AffectedTestsResponse:
+    """Get reachable test nodes identified by Python test naming heuristics."""
+    rel_filter = _resolve_relationship_param(relationships, relationship)
+    try:
+        return await impact_service.get_affected_tests(
+            client,
+            node_id,
+            max_depth=max_depth,
+            relationships=rel_filter,
+            project=project,
+            limit=limit,
+            offset=offset,
+        )
+    except ImpactNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ImpactValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error("affected_tests_failed", node_id=node_id, error=str(e))
         raise HTTPException(status_code=500, detail=str(e))
 
 
