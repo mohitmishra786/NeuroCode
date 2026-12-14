@@ -22,6 +22,7 @@ Requires Python 3.11+.
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from graph_db.neo4j_client import Neo4jClient
 from merkle.hash_calculator import HashCalculator
@@ -37,18 +38,33 @@ from parser.models import (
 
 class IncompleteIngestionError(Exception):
     """
-    Full ingestion could not observe the complete repository.
+    Full ingestion or incremental update could not observe all required files.
 
     Raised when any source file failed to parse (typically a transient
     read failure during an editor save or filesystem interruption). The
-    last committed graph, baseline and revision are preserved: an
-    incomplete parse must never drive reconciliation, because
-    obsolete-entity cleanup would treat readable-but-unobserved modules
-    as deleted.
+    last committed graph, baseline and revision are preserved for every
+    incomplete project: an incomplete parse must never drive writes or
+    reconciliation, because obsolete-entity cleanup would treat
+    readable-but-unobserved modules as deleted.
+
+    When a multi-project update batch spans healthy and incomplete
+    projects, ``committed_results`` carries the healthy projects that
+    committed independently, while ``failed_projects`` and
+    ``failed_batches`` identify the incomplete projects for retry.
     """
 
-    def __init__(self, failed_paths: list[str]) -> None:
+    def __init__(
+        self,
+        failed_paths: list[str],
+        *,
+        committed_results: list[Any] | None = None,
+        failed_projects: dict[str, list[str]] | None = None,
+        failed_batches: dict[str, list[Path]] | None = None,
+    ) -> None:
         self.failed_paths = failed_paths
+        self.committed_results: list[Any] = list(committed_results or [])
+        self.failed_projects: dict[str, list[str]] = dict(failed_projects or {})
+        self.failed_batches: dict[str, list[Path]] = dict(failed_batches or {})
         super().__init__(
             "ingestion incomplete; no graph changes were applied "
             f"({len(failed_paths)} file(s) failed to parse)"

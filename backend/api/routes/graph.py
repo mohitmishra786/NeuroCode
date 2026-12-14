@@ -172,6 +172,7 @@ class UpdateResponse(BaseModel):
     nodes_modified: int = 0
     nodes_removed: int = 0
     revision: int = 0  # Monotonic graph revision published after commit
+    errors: list[str] = Field(default_factory=list)
 
 
 
@@ -806,6 +807,23 @@ async def update_changed_files(
         results = await apply_file_changes(
             [Path(p) for p in request.paths], client
         )
+    except IncompleteIngestionError as e:
+        logger.warning(
+            "update_incomplete",
+            failed=len(e.failed_paths),
+            committed_projects=len(e.committed_results),
+        )
+        aggregated = UpdateResponse(
+            status="incomplete",
+            errors=list(e.failed_paths),
+        )
+        for _project_key, response, _affected in e.committed_results:
+            aggregated.files_updated += response.files_updated
+            aggregated.nodes_added += response.nodes_added
+            aggregated.nodes_modified += response.nodes_modified
+            aggregated.nodes_removed += response.nodes_removed
+            aggregated.revision = response.revision
+        return aggregated
     except HTTPException:
         raise
     except Exception as e:
@@ -845,13 +863,30 @@ async def apply_file_changes(
     """
     batches = await _split_by_project(paths, client)
     results: list[tuple[str, UpdateResponse, list[str]]] = []
+    failed_paths: list[str] = []
+    failed_projects: dict[str, list[str]] = {}
+    failed_batches: dict[str, list[Path]] = {}
     async with _mutation_lock:
         for (root, project_key), batch_paths in sorted(batches.items()):
-            response, affected = await _apply_updates(
-                root, project_key, sorted(batch_paths), client
-            )
+            ordered_batch = sorted(batch_paths)
+            try:
+                response, affected = await _apply_updates(
+                    root, project_key, ordered_batch, client
+                )
+            except IncompleteIngestionError as exc:
+                failed_paths.extend(exc.failed_paths)
+                failed_projects[project_key] = list(exc.failed_paths)
+                failed_batches[project_key] = ordered_batch
+                continue
             if response.status != "no_changes":
                 results.append((project_key, response, affected))
+    if failed_projects:
+        raise IncompleteIngestionError(
+            sorted(set(failed_paths)),
+            committed_results=results,
+            failed_projects=failed_projects,
+            failed_batches=failed_batches,
+        )
     return results
 
 
@@ -916,6 +951,7 @@ async def _apply_updates(
     replacements: list[ModuleInfo] = []
     deleted: list[Path] = []
     changed_rels: set[str] = set()
+    failed_paths: list[str] = []
 
     # 2. Classify each path against the baseline (parses only changed files).
     for path in sorted(set(paths)):
@@ -925,6 +961,7 @@ async def _apply_updates(
             path = path.resolve()
         except OSError as e:
             logger.warning("update_path_resolve_failed", path=str(path), error=str(e))
+            failed_paths.append(str(path))
             continue
         try:
             rel = path.relative_to(root).as_posix()
@@ -934,7 +971,14 @@ async def _apply_updates(
             )
         base = base_by_rel.get(rel)
 
-        if not path.exists():
+        try:
+            exists = path.exists()
+        except OSError as e:
+            logger.warning("update_stat_failed", path=str(path), error=str(e))
+            failed_paths.append(str(path))
+            continue
+
+        if not exists:
             if base is None:
                 continue  # never indexed; nothing to remove
             deleted.append(path)
@@ -946,9 +990,10 @@ async def _apply_updates(
         try:
             content = path.read_bytes()
         except OSError as e:
-            # Files can be temporarily unreadable during editor saves; keep
-            # the previous baseline and let the next update retry.
+            # Files can be temporarily unreadable during editor saves; abort
+            # the batch before writing so the baseline stays retry-safe.
             logger.warning("update_read_failed", path=str(path), error=str(e))
+            failed_paths.append(str(path))
             continue
 
         if base is not None and base["content_hash"] == hashlib.sha256(content).hexdigest():
@@ -958,6 +1003,7 @@ async def _apply_updates(
             module = await asyncio.to_thread(project_parser.parse_source, path)
         except Exception as e:
             logger.warning("update_parse_failed", path=str(path), error=str(e))
+            failed_paths.append(str(path))
             continue
 
         new_hashes = hasher.hash_tree(module)
@@ -973,6 +1019,9 @@ async def _apply_updates(
         )
         replacements.append(module)
         changed_rels.add(rel)
+
+    if failed_paths:
+        raise IncompleteIngestionError(sorted(set(failed_paths)))
 
     if not changed_rels:
         return UpdateResponse(status="no_changes", files_updated=0), []
@@ -1000,13 +1049,21 @@ async def _apply_updates(
 
     importer_ids = sorted(set(importer_ids) | set(declaring_ids))
 
-    async def _parse_closure(rel_ids: list[str], skip: set[str]) -> list[ModuleInfo]:
+    async def _parse_closure(
+        rel_ids: list[str], skip: set[str], closure_failed: list[str]
+    ) -> list[ModuleInfo]:
         """Parse unchanged closure modules from disk (bounded set)."""
         parsed: list[ModuleInfo] = []
         for module_id in sorted(set(rel_ids) - skip):
             rel = module_id.removeprefix(f"{project_key}::")
             closure_path = root / rel
-            if not closure_path.exists():
+            try:
+                exists = closure_path.exists()
+            except OSError as e:
+                logger.warning("closure_stat_failed", rel=rel, error=str(e))
+                closure_failed.append(str(closure_path))
+                continue
+            if not exists:
                 continue
             try:
                 parsed.append(
@@ -1014,9 +1071,13 @@ async def _apply_updates(
                 )
             except Exception as e:
                 logger.warning("closure_parse_failed", rel=rel, error=str(e))
+                closure_failed.append(str(closure_path))
         return parsed
 
-    importer_modules = await _parse_closure(importer_ids, changed_module_ids)
+    closure_failed: list[str] = []
+    importer_modules = await _parse_closure(
+        importer_ids, changed_module_ids, closure_failed
+    )
 
     # Outgoing dependencies: stored IMPORTS edges of changed modules and
     # importers, plus every import path the freshly parsed modules declare
@@ -1037,8 +1098,10 @@ async def _apply_updates(
     )
     known_ids = changed_module_ids | set(importer_ids)
     dependency_modules = await _parse_closure(
-        sorted(edge_target_ids) + dep_ids, known_ids
+        sorted(edge_target_ids) + dep_ids, known_ids, closure_failed
     )
+    if closure_failed:
+        raise IncompleteIngestionError(sorted(set(closure_failed)))
 
     # 4. Canonical link over the closure and keep edges touching changes.
     closure = [

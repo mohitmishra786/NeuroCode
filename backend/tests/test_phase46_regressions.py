@@ -28,7 +28,9 @@ import pytest
 from fastapi import BackgroundTasks
 
 from api.routes import graph
+from graph_db.ingest import IncompleteIngestionError
 from graph_db.neo4j_client import Neo4jClient
+from parser.models import ModuleInfo
 from parser.project_parser import ProjectParser
 from tests.conftest import NEO4J_IT_PASSWORD
 from tests.test_incremental_integration import (
@@ -399,36 +401,460 @@ class TestIncompleteIngestion:
         await ingest(p46_client, root, "one")
         await compare_with_clean(p46_client, root)
 
+    @pytest.mark.parametrize(
+        ("edited", "unreadable"),
+        [("gamma.py", "alpha.py"), ("alpha.py", "gamma.py")],
+    )
     async def test_incremental_closure_read_failure(
-        self, p46_client: Neo4jClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self,
+        p46_client: Neo4jClient,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        edited: str,
+        unreadable: str,
     ) -> None:
+        from tests.test_differential import comparable, snapshot
+
         root = tmp_path / "one"
         _make_fixture_project(root)
         await ingest(p46_client, root, "one")
-        before = await _snapshot(p46_client)
+        before = await snapshot(p46_client, "one")
+        baselines_before = await p46_client.get_module_baselines("one")
+
+        path = root / edited
+        path.write_text("# comment only\n" + path.read_text())
+        original = ProjectParser.parse_source
+        hits: list[str] = []
+
+        def fail_once_per_attempt(self: ProjectParser, file: Path) -> ModuleInfo:
+            if file.name == unreadable:
+                hits.append(file.name)
+                raise OSError("transient read failure")
+            return original(self, file)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ProjectParser, "parse_source", fail_once_per_attempt)
+            with pytest.raises(IncompleteIngestionError):
+                await graph.apply_file_changes([path], p46_client)
+
+        assert unreadable in hits
+        assert await snapshot(p46_client, "one") == before
+        assert await p46_client.get_module_baselines("one") == baselines_before
+
+        result = await graph.apply_file_changes([path], p46_client)
+        assert len(result) == 1
+        assert result[0][1].revision == before["revision"] + 1
+        assert await graph.apply_file_changes([path], p46_client) == []
+
+        incremental_snap = await snapshot(p46_client, "one")
+        await p46_client.clear_database()
+        await p46_client.initialize_schema()
+        await ingest(p46_client, root, "one")
+        clean_snap = await snapshot(p46_client, "one")
+        assert comparable(incremental_snap) == comparable(clean_snap)
+
+    async def test_multi_file_batch_one_failed_aborts_and_route_reports_incomplete(
+        self,
+        p46_client: Neo4jClient,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from tests.test_differential import comparable, snapshot
+
+        root = tmp_path / "one"
+        _make_fixture_project(root)
+        await ingest(p46_client, root, "one")
+        before = await snapshot(p46_client, "one")
+        baselines_before = await p46_client.get_module_baselines("one")
+
+        gamma = root / "gamma.py"
+        beta = root / "beta.py"
+        gamma.write_text(
+            "def helper() -> str:\n    return 'updated'\n\n\n"
+            "def extra() -> int:\n    return 2\n"
+        )
+        beta.write_text("def standalone() -> int:\n    return 99\n")
 
         original = ProjectParser.parse_source
+        hits: list[str] = []
 
-        def failing_parse(self: ProjectParser, path: Path) -> Any:
-            if path.name == "alpha.py":  # importer inside the closure
+        def fail_beta(self: ProjectParser, file: Path) -> ModuleInfo:
+            if file.name == "beta.py":
+                hits.append(file.name)
                 raise OSError("transient read failure")
-            return original(self, path)
+            return original(self, file)
 
-        # A dependency edit whose closure parse fails must not corrupt state.
-        monkeypatch.setattr(ProjectParser, "parse_source", failing_parse)
+        with monkeypatch.context() as patch:
+            patch.setattr(ProjectParser, "parse_source", fail_beta)
+            resp = await graph.update_changed_files(
+                graph.UpdateRequest(paths=[str(gamma), str(beta)]), p46_client
+            )
+
+        assert hits == ["beta.py"]
+        assert resp.status == "incomplete"
+        assert resp.files_updated == 0
+        assert resp.revision == 0
+        assert str(beta.resolve()) in resp.errors
+        assert await snapshot(p46_client, "one") == before
+        assert await p46_client.get_module_baselines("one") == baselines_before
+
+        # Retry succeeds once readable again and commits both files atomically.
+        retry_resp = await graph.update_changed_files(
+            graph.UpdateRequest(paths=[str(gamma), str(beta)]), p46_client
+        )
+        assert retry_resp.status == "completed"
+        assert retry_resp.files_updated == 2
+        assert retry_resp.revision == before["revision"] + 1
+        assert retry_resp.errors == []
+
+        noop_resp = await graph.update_changed_files(
+            graph.UpdateRequest(paths=[str(gamma), str(beta)]), p46_client
+        )
+        assert noop_resp.status == "no_changes"
+
+        incremental_snap = await snapshot(p46_client, "one")
+        await p46_client.clear_database()
+        await p46_client.initialize_schema()
+        await ingest(p46_client, root, "one")
+        clean_snap = await snapshot(p46_client, "one")
+        assert comparable(incremental_snap) == comparable(clean_snap)
+
+    async def test_real_deletion_and_unresolved_import_with_importer_failure(
+        self,
+        p46_client: Neo4jClient,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from tests.test_differential import comparable, snapshot
+
+        root = tmp_path / "one"
+        _make_fixture_project(root)
+        # Include an unresolved import that never existed on disk.
+        (root / "alpha.py").write_text(
+            "from gamma import helper\n"
+            "import never_existed_pkg\n\n\n"
+            "class Alpha:\n"
+            "    def call_helper(self) -> str:\n"
+            "        return helper()\n"
+        )
+        await ingest(p46_client, root, "one")
+        before = await snapshot(p46_client, "one")
+
+        # Real deletion of gamma.py while its importer alpha.py temporarily fails.
+        gamma = root / "gamma.py"
+        gamma.unlink()
+        original = ProjectParser.parse_source
+        hits: list[str] = []
+
+        def fail_alpha(self: ProjectParser, file: Path) -> ModuleInfo:
+            if file.name == "alpha.py":
+                hits.append(file.name)
+                raise OSError("transient read failure")
+            return original(self, file)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ProjectParser, "parse_source", fail_alpha)
+            resp = await graph.update_changed_files(
+                graph.UpdateRequest(paths=[str(gamma)]), p46_client
+            )
+
+        assert hits == ["alpha.py"]
+        assert resp.status == "incomplete"
+        assert str((root / "alpha.py").resolve()) in resp.errors
+        assert await snapshot(p46_client, "one") == before
+
+        # Retry succeeds: deletion proceeds, unresolved import does not block it.
+        retry_resp = await graph.update_changed_files(
+            graph.UpdateRequest(paths=[str(gamma)]), p46_client
+        )
+        assert retry_resp.status == "completed"
+        assert retry_resp.revision == before["revision"] + 1
+
+        incremental_snap = await snapshot(p46_client, "one")
+        await p46_client.clear_database()
+        await p46_client.initialize_schema()
+        await ingest(p46_client, root, "one")
+        clean_snap = await snapshot(p46_client, "one")
+        assert comparable(incremental_snap) == comparable(clean_snap)
+
+    async def test_incomplete_update_followed_by_process_restart_recovers(
+        self,
+        p46_client: Neo4jClient,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from tests.test_differential import comparable, snapshot
+        from watcher.service import WatchService
+
+        root = tmp_path / "one"
+        _make_fixture_project(root)
+        await ingest(p46_client, root, "one")
+        before = await snapshot(p46_client, "one")
+        baselines_before = await p46_client.get_module_baselines("one")
+
+        gamma = root / "gamma.py"
+        gamma.write_text(
+            "def helper() -> str:\n    return 'restarted'\n\n\n"
+            "def after_restart() -> int:\n    return 7\n"
+        )
+        original = ProjectParser.parse_source
+        hits: list[str] = []
+
+        def fail_alpha(self: ProjectParser, file: Path) -> ModuleInfo:
+            if file.name == "alpha.py":
+                hits.append(file.name)
+                raise OSError("transient read failure")
+            return original(self, file)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ProjectParser, "parse_source", fail_alpha)
+            with pytest.raises(IncompleteIngestionError):
+                await graph.apply_file_changes([gamma], p46_client)
+
+        assert hits == ["alpha.py"]
+        assert await snapshot(p46_client, "one") == before
+        assert await p46_client.get_module_baselines("one") == baselines_before
+
+        # Process restarts cleanly: a new WatchService startup scan must
+        # detect the uncommitted edit and commit it to revision 2.
+        service = WatchService(retry_delays=(0.05, 0.05))
         try:
-            await graph.apply_file_changes([root / "gamma.py"], p46_client)
-        except Exception:
-            pass
-        monkeypatch.setattr(ProjectParser, "parse_source", original)
+            await service.start_all_indexed(p46_client)
+        finally:
+            service.stop_all()
 
-        after = await _snapshot(p46_client)
-        # The changed module's own symbols may legitimately update, but no
-        # pre-existing alpha relationships may vanish.
-        lost_alpha = [
-            e for e in before[1] - after[1] if "alpha.py" in e[0] or "alpha.py" in e[1]
-        ]
-        assert not lost_alpha, lost_alpha
+        after = await snapshot(p46_client, "one")
+        assert after["revision"] == before["revision"] + 1
+        assert any(n[0] == "one::gamma.py::after_restart" for n in after["nodes"])
+
+        await p46_client.clear_database()
+        await p46_client.initialize_schema()
+        await ingest(p46_client, root, "one")
+        clean_snap = await snapshot(p46_client, "one")
+        assert comparable(after) == comparable(clean_snap)
+
+    @pytest.mark.parametrize("failing_project", ["alpha_proj", "zeta_proj"])
+    async def test_two_project_batch_isolation_both_orderings(
+        self,
+        p46_client: Neo4jClient,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        failing_project: str,
+    ) -> None:
+        import asyncio
+
+        from api.dependencies import set_neo4j_client
+        from api.routes import websocket as ws_routes
+        from tests.test_differential import comparable, snapshot
+        from watcher.service import WatchService
+
+        healthy_project = (
+            "zeta_proj" if failing_project == "alpha_proj" else "alpha_proj"
+        )
+        roots: dict[str, Path] = {}
+        before: dict[str, dict[str, Any]] = {}
+        for key in ("alpha_proj", "zeta_proj"):
+            root = tmp_path / key
+            _make_fixture_project(root)
+            await ingest(p46_client, root, key)
+            roots[key] = root
+            before[key] = await snapshot(p46_client, key)
+
+        for key in ("alpha_proj", "zeta_proj"):
+            gamma = roots[key] / "gamma.py"
+            gamma.write_text("# comment only\n" + gamma.read_text())
+
+        broadcasts: list[dict[str, Any]] = []
+
+        async def capture_broadcast(**kwargs: Any) -> None:
+            broadcasts.append(kwargs)
+
+        monkeypatch.setattr(ws_routes, "broadcast_graph_update", capture_broadcast)
+        original = ProjectParser.parse_source
+        state = {"fail": True}
+        hits: list[str] = []
+
+        def fail_only_target_project(self: ProjectParser, file: Path) -> ModuleInfo:
+            if (
+                state["fail"]
+                and file.name == "alpha.py"
+                and failing_project in file.parts
+            ):
+                hits.append(str(file))
+                raise OSError("transient read failure")
+            return original(self, file)
+
+        service = WatchService(retry_delays=(0.05, 0.05))
+        set_neo4j_client(p46_client)
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(
+                    ProjectParser, "parse_source", fail_only_target_project
+                )
+                await service._on_changes(
+                    [
+                        (roots["alpha_proj"] / "gamma.py", "modified"),
+                        (roots["zeta_proj"] / "gamma.py", "modified"),
+                    ]
+                )
+
+            assert len(hits) == 1
+            # Healthy project committed and broadcast immediately; failing
+            # project stayed untouched and queued for retry.
+            assert [b["project"] for b in broadcasts] == [healthy_project]
+            assert broadcasts[0]["revision"] == before[healthy_project]["revision"] + 1
+            assert await snapshot(p46_client, failing_project) == before[failing_project]
+            healthy_after = await snapshot(p46_client, healthy_project)
+            assert healthy_after["revision"] == before[healthy_project]["revision"] + 1
+
+            # Restore readability and allow the scheduled retry to run with
+            # no new filesystem event.
+            state["fail"] = False
+            for _ in range(40):
+                if any(b["project"] == failing_project for b in broadcasts):
+                    break
+                await asyncio.sleep(0.025)
+
+            assert [b["project"] for b in broadcasts] == [
+                healthy_project,
+                failing_project,
+            ]
+            assert broadcasts[1]["revision"] == before[failing_project]["revision"] + 1
+            assert service.pending_retry_count == 0
+
+            # Compare both projects with clean references before clearing DB.
+            inc_snaps = {
+                key: await snapshot(p46_client, key)
+                for key in ("alpha_proj", "zeta_proj")
+            }
+            await p46_client.clear_database()
+            await p46_client.initialize_schema()
+            for key in ("alpha_proj", "zeta_proj"):
+                await ingest(p46_client, roots[key], key)
+            for key in ("alpha_proj", "zeta_proj"):
+                clean = await snapshot(p46_client, key)
+                assert comparable(inc_snaps[key]) == comparable(clean)
+        finally:
+            service.stop_all()
+            set_neo4j_client(None)
+
+    async def test_watcher_retry_coalesces_reports_exhaustion_and_cancels_on_stop(
+        self,
+        p46_client: Neo4jClient,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import asyncio
+
+        from api.dependencies import set_neo4j_client
+        from api.routes import websocket as ws_routes
+        from tests.test_differential import comparable, snapshot
+        from watcher.service import WatchService
+
+        root = tmp_path / "one"
+        _make_fixture_project(root)
+        await ingest(p46_client, root, "one")
+        before = await snapshot(p46_client, "one")
+
+        gamma = root / "gamma.py"
+        gamma.write_text("# comment only\n" + gamma.read_text())
+
+        broadcasts: list[dict[str, Any]] = []
+
+        async def capture_broadcast(**kwargs: Any) -> None:
+            broadcasts.append(kwargs)
+
+        monkeypatch.setattr(ws_routes, "broadcast_graph_update", capture_broadcast)
+        original = ProjectParser.parse_source
+        attempts = 0
+        fail_until = 2
+
+        def transient_fail(self: ProjectParser, file: Path) -> ModuleInfo:
+            nonlocal attempts
+            if file.name == "alpha.py":
+                attempts += 1
+                if attempts <= fail_until:
+                    raise OSError("transient read failure")
+            return original(self, file)
+
+        service = WatchService(retry_delays=(0.04, 0.04, 0.04))
+        set_neo4j_client(p46_client)
+        try:
+            # 1. Fail on initial event, coalesce a duplicate event while retry
+            # is pending, then succeed on retry -> exactly ONE broadcast.
+            with monkeypatch.context() as patch:
+                patch.setattr(ProjectParser, "parse_source", transient_fail)
+                await service._on_changes([(gamma, "modified")])
+                assert broadcasts == []
+                assert service.pending_retry_count == 1
+                # Duplicate event arrives before retry timer fires and fails once more.
+                await service._on_changes([(gamma, "modified"), (gamma, "modified")])
+                assert broadcasts == []
+                assert attempts == 2
+
+                for _ in range(40):
+                    if broadcasts:
+                        break
+                    await asyncio.sleep(0.025)
+
+            assert attempts >= 3
+            assert len(broadcasts) == 1
+            assert broadcasts[0]["project"] == "one"
+            assert broadcasts[0]["revision"] == before["revision"] + 1
+            assert broadcasts[0]["affected_modules"] == ["one::gamma.py"]
+            assert service.pending_retry_count == 0
+
+            # Compare with clean index.
+            inc = await snapshot(p46_client, "one")
+            await p46_client.clear_database()
+            await p46_client.initialize_schema()
+            await ingest(p46_client, root, "one")
+            assert comparable(inc) == comparable(await snapshot(p46_client, "one"))
+
+            # 2. Exhausted retries are reported and produce zero broadcasts.
+            broadcasts.clear()
+            gamma.write_text("# second edit\n" + gamma.read_text())
+            rev_before_exhaust = (await snapshot(p46_client, "one"))["revision"]
+            exhaust_hits = 0
+
+            def always_fail(self: ProjectParser, file: Path) -> ModuleInfo:
+                nonlocal exhaust_hits
+                if file.name == "alpha.py":
+                    exhaust_hits += 1
+                    raise OSError("persistent read failure")
+                return original(self, file)
+
+            exhaust_service = WatchService(retry_delays=(0.02, 0.02))
+            try:
+                with monkeypatch.context() as patch:
+                    patch.setattr(ProjectParser, "parse_source", always_fail)
+                    await exhaust_service._on_changes([(gamma, "modified")])
+                    for _ in range(50):
+                        if exhaust_service.exhausted_retries:
+                            break
+                        await asyncio.sleep(0.02)
+                assert exhaust_hits == 3  # 1 initial + 2 bounded retries
+                assert "one" in exhaust_service.exhausted_retries
+                assert exhaust_service.pending_retry_count == 0
+                assert broadcasts == []
+                assert (await snapshot(p46_client, "one"))["revision"] == rev_before_exhaust
+            finally:
+                exhaust_service.stop_all()
+
+            # 3. Shutdown cancels pending retry tasks cleanly.
+            shutdown_service = WatchService(retry_delays=(5.0,))
+            with monkeypatch.context() as patch:
+                patch.setattr(ProjectParser, "parse_source", always_fail)
+                await shutdown_service._on_changes([(gamma, "modified")])
+                task = shutdown_service._retry_tasks.get("one")
+                assert task is not None and not task.done()
+                shutdown_service.stop_all()
+                await asyncio.sleep(0)
+                assert task.cancelled() or task.done()
+                assert shutdown_service.pending_retry_count == 0
+        finally:
+            service.stop_all()
+            set_neo4j_client(None)
 
 
 class TestNewModulePackageOwnership:

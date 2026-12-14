@@ -641,7 +641,37 @@ Blocked / Deferred (with justification).
     reproduced locally; container fixtures use unique names and random
     ports, and tests re-run cleanly in sequence.
 - **Commit SHAs:** c372093, 7828d27, 15017dd, 93a3367, f7f2fd8,
-  8c8d8a9, 68fb964 (+ docs).
+  8c8d8a9, 68fb964, df25b30, 553929a (+ docs).
+- **Post-review incremental closure integrity remediation (at `553929a`):**
+  - **Reproduced defect:** `test_incremental_closure_read_failure` previously
+    passed `gamma.py` unmodified (content-hash match short-circuited before
+    closure parsing). With a comment-only edit on either `gamma.py` (while
+    `alpha.py` raised `OSError`) or `alpha.py` (while `gamma.py` raised
+    `OSError`), `_apply_updates` / `_parse_closure` logged `closure_parse_failed`,
+    committed `revision=2` with the edited file's new `content_hash`, and
+    dropped `alpha.py -> gamma.py::helper` (`IMPORTS`),
+    `Alpha::call_helper -> gamma.py::helper` (`CALLS`), and (in the second
+    direction) `alpha.py -> gamma.py` (`IMPORTS`). Retrying the unchanged edit
+    bytes returned `[]` and left the edges permanently lost.
+  - **Fix implemented:**
+    - `backend/api/routes/graph.py`: `_apply_updates` now aborts a project's
+      batch with `IncompleteIngestionError` before any Neo4j write whenever any
+      changed path, unchanged importer, or unchanged dependency fails to read
+      or parse; `apply_file_changes` isolates failures per project (carrying
+      `committed_results`, `failed_projects`, and `failed_batches` on
+      `IncompleteIngestionError`); `POST /graph/update` returns
+      `UpdateResponse(status="incomplete", errors=...)` without marking
+      incomplete batches completed or no-op.
+    - `backend/watcher/service.py`: `WatchService` coalesces duplicate/pending
+      retry events per project, schedules bounded-backoff retries even without
+      new filesystem events (including from `start_all_indexed` startup catch-up),
+      broadcasts only committed revisions (once on retry success), reports
+      exhausted retries, and cancels pending retry tasks in `stop_all()`.
+  - **Verification:**
+    - `.venv/bin/python -m pytest tests/test_phase46_regressions.py -k incremental_closure_read_failure -vv` — **2 passed** (`gamma.py-alpha.py`, `alpha.py-gamma.py`)
+    - `.venv/bin/python -m pytest tests/test_phase46_regressions.py tests/test_differential.py tests/test_incremental_integration.py -v -rs` — **50 passed** (28 in `test_phase46_regressions.py`, 14 in `test_differential.py`, 8 in `test_incremental_integration.py`)
+    - `.venv/bin/python -m pytest tests/test_review_regressions.py tests/test_graph_updates.py -v -rs` — **28 passed**
+    - `.venv/bin/ruff check .` — clean; `.venv/bin/mypy .` — clean (58 source files)
 - **Next milestone:** Phase 5 — change impact analysis (now unblocked).
 
 
