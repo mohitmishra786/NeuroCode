@@ -525,8 +525,8 @@ Blocked / Deferred (with justification).
   `test_graph_updates.py`, `test_project_identity.py`,
   `treeStore.graphUpdate.test.ts`, `websocketRevisions.test.ts`,
   `graph.types.test.ts`).
-- **Verification results (at HEAD `5313ad5` + docs):**
-  - Backend: **179 passed** (21 against real disposable Neo4j), ruff
+- **Verification results (at HEAD `bc1c2d2`):**
+  - Backend: **179 passed** (39 against real disposable Neo4j), ruff
     clean, strict mypy clean (57 files)
   - Frontend: `npm ci` clean, lint clean, type-check clean, **150
     passed**, production build passes
