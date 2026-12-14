@@ -118,6 +118,7 @@ class FakeGraphStore:
                     "content_hash": module.content_hash,
                     "hash": module.hash,
                     "symbol_hashes": hashes,
+                    "declared_imports": list(module.declared_imports),
                 }
             self.write_calls.append("bulk_create_nodes")
 
@@ -280,6 +281,21 @@ class FakeGraphStore:
                 or any(target.startswith(mid + "::") for mid in module_ids)
             ):
                 importers.add(source)
+        return sorted(importers)
+
+    async def get_declaring_importers(
+        self, project_key: str, targets: list[str]
+    ) -> list[str]:
+        """Modules whose declared imports match any of the given targets."""
+        importers: set[str] = set()
+        for entry in self.baselines.values():
+            for declared in entry.get("declared_imports", []):
+                if any(
+                    declared == target or declared.startswith(target + ".")
+                    for target in targets
+                ):
+                    importers.add(entry["id"])
+                    break
         return sorted(importers)
 
     async def get_import_targets(

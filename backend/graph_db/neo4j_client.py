@@ -614,6 +614,44 @@ class Neo4jClient(LoggerMixin):
         )
         return [r["id"] for r in results]
 
+    async def get_declaring_importers(
+        self, project_key: str, targets: list[str]
+    ) -> list[str]:
+        """
+        Modules of a project that declare any of the given dotted targets.
+
+        Declarations persist for both resolved and unresolved imports, so a
+        module that imports a not-yet-existing dependency is discovered
+        here as soon as that dependency (module or symbol) appears.
+
+        Args:
+            project_key: Project key (ID prefix scope)
+            targets: Dotted qualified names of the newly available
+                modules (a declaration matches when it equals a target
+                or extends it: ``target == t or t STARTS WITH target + '.'``)
+
+        Returns:
+            Sorted list of declaring module IDs
+        """
+        if not targets:
+            return []
+        query = """
+        MATCH (m:Module)
+        WHERE m.id STARTS WITH $prefix AND m.declared_imports IS NOT NULL
+        WITH m,
+             [t IN m.declared_imports
+              WHERE any(q IN $targets WHERE t = q OR t STARTS WITH q + '.')]
+             as hits
+        WHERE size(hits) > 0
+        RETURN m.id as id
+        ORDER BY id
+        """
+        results = await self.execute_query(
+            query,
+            {"prefix": f"{project_key}::", "targets": targets},
+        )
+        return [r["id"] for r in results]
+
     async def get_import_targets(
         self, project_key: str, module_ids: list[str]
     ) -> tuple[set[str], set[str]]:
@@ -852,6 +890,7 @@ class Neo4jClient(LoggerMixin):
             m.qualified_name = $qualified_name,
             m.hash = $hash,
             m.content_hash = $content_hash,
+            m.declared_imports = $declared_imports,
             m.lines_of_code = $lines_of_code,
             m.docstring = $docstring,
             m.last_modified = datetime()
@@ -865,6 +904,7 @@ class Neo4jClient(LoggerMixin):
             "qualified_name": module.qualified_name,
             "hash": module.hash,
             "content_hash": module.content_hash,
+            "declared_imports": module.declared_imports,
             "lines_of_code": module.lines_of_code,
             "docstring": module.docstring,
         }

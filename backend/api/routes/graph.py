@@ -973,6 +973,18 @@ async def _apply_updates(
     )
     importer_ids = [i for i in importer_ids if i not in changed_module_ids]
 
+    # Importer discovery through persisted import declarations: a module
+    # that previously imported a missing dependency has no IMPORTS edge,
+    # so edge-based discovery cannot find it. The changed modules'
+    # qualified names (and their symbol namespaces) reveal such importers.
+    changed_targets = sorted({m.qualified_name for m in replacements})
+    declaring_ids = await client.get_declaring_importers(
+        project_key, changed_targets
+    )
+    declaring_ids = [i for i in declaring_ids if i not in changed_module_ids]
+
+    importer_ids = sorted(set(importer_ids) | set(declaring_ids))
+
     async def _parse_closure(rel_ids: list[str], skip: set[str]) -> list[ModuleInfo]:
         """Parse unchanged closure modules from disk (bounded set)."""
         parsed: list[ModuleInfo] = []

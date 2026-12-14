@@ -1403,6 +1403,7 @@ class ProjectParser(LoggerMixin):
             self._resolve_imports(module, file_id)
             self._resolve_calls(module, file_id)
             self._resolve_inheritance(module, file_id)
+            self._collect_declared_imports(module)
 
         self._dedupe_relationships()
         self.validate_graph()
@@ -1708,6 +1709,27 @@ class ProjectParser(LoggerMixin):
 
         for cls in module.classes:
             resolve_class(cls)
+
+    def _collect_declared_imports(self, module: ModuleInfo) -> None:
+        """
+        Record every dotted import target this module declares.
+
+        Both resolved and unresolved declarations are recorded so importers
+        can be discovered when a previously missing dependency (module or
+        symbol) becomes available later. ``from x import y`` records
+        ``x`` and ``x.y``; ``import x`` records ``x``.
+        """
+        targets: set[str] = set()
+        for imp in module.imports:
+            base = imp.resolved_module or imp.module_name
+            if base:
+                targets.add(base)
+            for name in imp.imported_names:
+                if name == "*":
+                    continue
+                full = f"{base}.{name}" if base else name
+                targets.add(full)
+        module.declared_imports = sorted(targets)
 
     # =========================================================================
     # Stage 6: Validation and normalization

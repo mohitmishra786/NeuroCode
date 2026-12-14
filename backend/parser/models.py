@@ -374,6 +374,11 @@ class ModuleInfo:
     lines_of_code: int = 0
     hash: str = ""  # Merkle tree hash
     content_hash: str = ""  # SHA-256 of the raw file bytes (persistent baseline)
+    # Dotted import targets declared by this module (both resolved and
+    # unresolved), persisted for reverse importer discovery: when a new
+    # module or symbol becomes available, its importers are found even
+    # though no IMPORTS relationship existed yet.
+    declared_imports: list[str] = field(default_factory=list)
 
     @property
     def qualified_name(self) -> str:
