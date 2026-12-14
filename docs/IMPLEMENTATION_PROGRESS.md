@@ -558,6 +558,93 @@ Blocked / Deferred (with justification).
 
 ---
 
+
+## Phase 4.6 — Graph integrity and indexing correctness (second review)
+
+- **Priority:** P0 (blocking Phase 5)
+- **Status:** Verified
+- **Problem statement:** A second independent review of commit `53b392c`
+  confirmed the four Phase 4.5 fixes and reproduced five new failures
+  against fresh disposable databases:
+  1. previously unresolved imports stayed unresolved when the dependency
+     appeared (creating `lib.py` after indexing `from lib import
+     helper` missed all three app relationships);
+  2. overlapping indexed roots corrupted each other (updating the child
+     project deleted symbols from the parent — mutations matched by
+     absolute filesystem path);
+  3. a transient read failure during full reindex deleted four valid
+     relationships (obsolete-edge cleanup ran on an incomplete parse);
+  4. newly added files lost package ownership (no
+     `pkg -> pkg/new.py` CONTAINS edge — the file appeared as an
+     unrelated root);
+  5. removing `__init__.py` left a stale package (cleanup keyed on
+     directory existence, not package semantics).
+  Frontend ESLint additionally failed with 41 errors from the e2e
+  script.
+- **Fixes (one per task, regression tests first at
+  `tests/test_phase46_regressions.py` — 21 tests):**
+  1. `c372093` — every module persists its declared dotted import
+     targets (resolved and unresolved, symbol-qualified); a reverse
+     lookup (`get_declaring_importers`) finds importers whose
+     declarations match or extend the changed modules' qualified names,
+     closing the incremental linking over previously-missing
+     dependencies after restarts and across projects.
+  2. `7828d27` — `delete_module`/`clear_module_contents` replaced by
+     ID-based `delete_module_by_id`/`clear_module_contents_by_id`;
+     filesystem paths are reserved for discovery and ownership
+     resolution only. Overlapping roots keep explicit semantics.
+  3. `15017dd` — ingestion completeness semantics: any parse failure
+     raises `IncompleteIngestionError` BEFORE writing; the API returns
+     status `incomplete` with the failed paths; graph, baseline and
+     revision are untouched; retry produces an exact clean match.
+  4. `93a3367` — package discovery walks the ancestor directories of
+     every file in the update set; each discovered package adopts its
+     not-yet-contained direct modules (`link_package_children`).
+  5. `f7f2fd8` — a directory is a package only while it contains
+     `__init__.py` (`is_package_dir`), applied to both incremental
+     stale-package checks and full-ingest reconciliation; PEP 420
+     namespace packages are explicitly not modeled.
+  6. `8c8d8a9` — ESLint block for `e2e/**/*.mjs` with Node + browser
+     globals (the script runs in Node and injects browser callbacks);
+     unused imports removed; the file stays covered by lint.
+  7. `68fb964` — differential snapshots cover the Project node,
+     project-to-root containment, declared imports, cross-project
+     relationships, orphaned symbols, duplicate nodes and revision
+     monotonicity; accumulated-sequential and revision-regression
+     scenarios added; browser checks extended 13 -> 16 (package-correct
+     placement, no duplicate roots, __init__.py hierarchy change,
+     explicit viewport/zoom assertion). The expanded coverage exposed
+     two real store defects — ancestor packages of brand-new files
+     were never re-expanded (and their IndexedDB child listings never
+     invalidated), and parent re-expansion duplicated React keys
+     because the node's subtree and outgoing edges were not dropped
+     before refetching — both fixed and covered.
+- **Verification results (at HEAD `68fb964`):**
+  - Backend: **202 passed** (60 against real disposable Neo4j), ruff
+    clean, strict mypy clean (58 files)
+  - Frontend: `npm ci` clean, lint clean (exit 0), type-check clean,
+    **151 passed**, production build passes
+  - **Browser automation** (`npm run test:e2e`): **16/16 checks**
+  - **Live WebSocket verification** (`scripts/verify_phase4_live.py`):
+    modify -> rev 2, add -> 3, delete -> 4, rename -> 5, server
+    restart -> watcher resumed -> 6 — all passed
+  - **CLI vs API ingestion equivalence** (real database): CLI index of
+    checkout A + API reindex of checkout B under one project key equals
+    a fresh single index exactly (32 nodes / 65 edges with labels,
+    qualified names, content hashes, lines and all relationships)
+- **Remaining limitations:**
+  - The CLI script still attempts a single connection at startup (the
+    bounded retry lives in the API lifespan); documented.
+  - Namespace packages (PEP 420) are not modeled — removing an
+    initializer demotes the directory's modules to root modules.
+  - The reviewer's transient Neo4j schema-init warning was not
+    reproduced locally; container fixtures use unique names and random
+    ports, and tests re-run cleanly in sequence.
+- **Commit SHAs:** c372093, 7828d27, 15017dd, 93a3367, f7f2fd8,
+  8c8d8a9, 68fb964 (+ docs).
+- **Next milestone:** Phase 5 — change impact analysis (now unblocked).
+
+
 ## Phase 5 — P1 — Change impact analysis
 
 - **Priority:** P1 (primary product differentiator)
