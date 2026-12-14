@@ -217,22 +217,27 @@ class FakeGraphStore:
     async def get_project_revision(self, project_key: str) -> int:
         return self.revision
 
-    async def delete_module(self, module_path: str) -> int:
+    async def delete_module_by_id(self, module_id: str) -> int:
         def apply() -> None:
-            rel = next(
-                (r for r, b in self.baselines.items() if b["path"] == module_path),
-                None,
-            )
-            if rel is not None:
+            rel = module_id.split("::", 1)[1]
+            if rel in self.baselines:
                 entry = self.baselines.pop(rel)
                 self.modules.pop(entry["id"], None)
                 self.module_qualified_names.pop(entry["id"], None)
+                self.symbol_ids.pop(entry["id"], None)
+            self.all_edges = [
+                e for e in self.all_edges
+                if not any(
+                    e[i] == module_id or e[i].startswith(module_id + "::")
+                    for i in (0, 1)
+                )
+            ]
             self.write_calls.append("delete_module")
 
         self._stage(apply)
         return 1
 
-    async def clear_module_contents(self, module_path: str) -> None:
+    async def clear_module_contents_by_id(self, module_id: str) -> None:
         self._stage(lambda: self.write_calls.append("clear_module_contents"))
 
     async def clear_database(self) -> None:

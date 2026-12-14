@@ -1075,11 +1075,14 @@ async def _apply_updates(
         ]
         await client.link_project_roots(project_key, root_package_ids)
         for path in deleted:
-            await client.delete_module(str(path))
+            # Canonical project-scoped IDs: overlapping indexed roots can
+            # share physical paths, so mutations must never match by path.
+            deleted_id = f"{project_key}::{path.relative_to(root).as_posix()}"
+            await client.delete_module_by_id(deleted_id)
         if stale_package_ids:
             await client.delete_packages_by_ids(stale_package_ids)
         for module in replacements:
-            await client.clear_module_contents(str(module.path))
+            await client.clear_module_contents_by_id(module.id)
         if replacements:
             await client.bulk_create_nodes(replacements)
         if edges:

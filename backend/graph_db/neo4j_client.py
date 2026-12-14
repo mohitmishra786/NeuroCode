@@ -1418,11 +1418,11 @@ class Neo4jClient(LoggerMixin):
         node_data["child_count"] = record["child_count"]
         return node_data
 
-    async def clear_module_contents(self, module_path: str) -> None:
-        """Retain the module and incoming links while replacing its symbols and imports."""
+    async def clear_module_contents_by_id(self, module_id: str) -> None:
+        """Retain the module and incoming links while replacing its symbols."""
         await self.execute_query(
             """
-            MATCH (m:Module {path: $path})
+            MATCH (m:Module {id: $module_id})
             OPTIONAL MATCH (m)-[r:IMPORTS]->()
             DELETE r
             WITH DISTINCT m
@@ -1430,28 +1430,28 @@ class Neo4jClient(LoggerMixin):
             WITH DISTINCT child
             DETACH DELETE child
             """,
-            {"path": module_path},
+            {"module_id": module_id},
         )
 
-    async def delete_module(self, module_path: str) -> int:
+    async def delete_module_by_id(self, module_id: str) -> int:
         """
-        Delete a module and all its descendants.
+        Delete a module (by canonical project-scoped ID) and its subtree.
 
-        Args:
-            module_path: Path of the module to delete
+        Canonical IDs are unique per project, so overlapping indexed roots
+        sharing physical files cannot affect each other.
 
         Returns:
             Number of nodes deleted
         """
         query = """
-        MATCH (m:Module {path: $path})
-        OPTIONAL MATCH (m)-[:CONTAINS*]->(descendant)
-        WITH m, collect(descendant) as descendants
-        UNWIND [m] + descendants as node
+        MATCH (m:Module {id: $module_id})
+        OPTIONAL MATCH (m)-[:CONTAINS*0..]->(descendant)
+        WITH collect(DISTINCT descendant) as nodes
+        UNWIND nodes as node
         DETACH DELETE node
-        RETURN count(*) as deleted_count
+        RETURN count(node) as deleted_count
         """
-        result = await self.execute_query(query, {"path": module_path})
+        result = await self.execute_query(query, {"module_id": module_id})
         return result[0]["deleted_count"] if result else 0
 
     async def update_node_hash(self, node_id: str, new_hash: str) -> None:
