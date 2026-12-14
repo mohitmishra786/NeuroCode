@@ -102,6 +102,7 @@ async def parse_codebase(
         stats = await store_project_index(
             client, parser.project, packages, modules, relationships,
             root_dir=parser.root,
+            parse_errors=parser.errors or None,
         )
 
         total_time = time.perf_counter() - start_time

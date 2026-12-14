@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from api.dependencies import require_neo4j_client
 from api.path_security import validate_parse_directory
-from graph_db.ingest import store_project_index
+from graph_db.ingest import IncompleteIngestionError, store_project_index
 from graph_db.neo4j_client import Neo4jClient
 from merkle.change_detector import ChangeDetector, ChangeSet
 from merkle.hash_calculator import HashCalculator
@@ -702,17 +702,24 @@ async def parse_codebase(
         # Empty repository (or entirely unreadable sources): reconcile the
         # stored graph down to reality instead of returning early, so
         # deleting the last file and reindexing clears the project.
-        stats = await store_project_index(
-            client,
-            project_parser.project,
-            [],
-            [],
-            [],
-            root_dir=codebase_path,
-        )
-        errors = list(project_parser.errors)
-        if not errors:
-            errors = ["No Python files found"]
+        # Unreadable sources are reported via the incomplete status below.
+        try:
+            stats = await store_project_index(
+                client,
+                project_parser.project,
+                [],
+                [],
+                [],
+                root_dir=codebase_path,
+                parse_errors=project_parser.errors or None,
+            )
+        except IncompleteIngestionError as e:
+            return ParseResponse(
+                status="incomplete",
+                modules_parsed=0,
+                errors=e.failed_paths,
+            )
+        errors = ["No Python files found"]
         return ParseResponse(
             status="completed",
             modules_parsed=0,
@@ -721,14 +728,9 @@ async def parse_codebase(
             errors=errors,
         )
 
-    if not modules:
-        return ParseResponse(
-            status="failed",
-            modules_parsed=0,
-            errors=project_parser.errors,
-        )
-
-    # Store in Neo4j (reconciled, atomic).
+    # Store in Neo4j (reconciled, atomic). Unreadable sources make the
+    # parse incomplete: reconciliation must not run against partial
+    # observations, so nothing is written and the caller can retry.
     try:
         async with _mutation_lock:
             stats = await store_project_index(
@@ -738,6 +740,7 @@ async def parse_codebase(
                 modules,
                 relationships,
                 root_dir=project_parser.root,
+                parse_errors=project_parser.errors or None,
             )
 
             # Watch the indexed project for live changes (no-op when the
@@ -746,29 +749,41 @@ async def parse_codebase(
 
             await get_watch_service().ensure_watching(project_parser.root)
 
-        logger.info(
-            "parse_completed",
-            modules=len(modules),
-            packages=len(packages),
-            nodes=stats.nodes_created,
-            relationships=stats.relationships_created,
-            deleted_modules=stats.modules_deleted,
-            deleted_symbols=stats.symbols_deleted,
-            changed=stats.changed,
+    except IncompleteIngestionError as e:
+        logger.warning(
+            "parse_incomplete",
             project=project_parser.project_key,
+            failed=len(e.failed_paths),
         )
-
         return ParseResponse(
-            status="completed",
-            modules_parsed=len(modules),
-            relationships_created=stats.relationships_created,
-            revision=stats.revision,
-            errors=project_parser.errors,
+            status="incomplete",
+            modules_parsed=0,
+            errors=e.failed_paths,
         )
 
     except Exception as e:
         logger.error("parse_storage_failed", error=str(e))
         raise HTTPException(status_code=500, detail=str(e))
+
+    logger.info(
+        "parse_completed",
+        modules=len(modules),
+        packages=len(packages),
+        nodes=stats.nodes_created,
+        relationships=stats.relationships_created,
+        deleted_modules=stats.modules_deleted,
+        deleted_symbols=stats.symbols_deleted,
+        changed=stats.changed,
+        project=project_parser.project_key,
+    )
+
+    return ParseResponse(
+        status="completed",
+        modules_parsed=len(modules),
+        relationships_created=stats.relationships_created,
+        revision=stats.revision,
+        errors=project_parser.errors,
+    )
 
 
 @router.post("/update", response_model=UpdateResponse)

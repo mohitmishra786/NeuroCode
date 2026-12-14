@@ -35,6 +35,26 @@ from parser.models import (
 )
 
 
+class IncompleteIngestionError(Exception):
+    """
+    Full ingestion could not observe the complete repository.
+
+    Raised when any source file failed to parse (typically a transient
+    read failure during an editor save or filesystem interruption). The
+    last committed graph, baseline and revision are preserved: an
+    incomplete parse must never drive reconciliation, because
+    obsolete-entity cleanup would treat readable-but-unobserved modules
+    as deleted.
+    """
+
+    def __init__(self, failed_paths: list[str]) -> None:
+        self.failed_paths = failed_paths
+        super().__init__(
+            "ingestion incomplete; no graph changes were applied "
+            f"({len(failed_paths)} file(s) failed to parse)"
+        )
+
+
 @dataclass(slots=True)
 class IngestStats:
     """Outcome of one reconciled full ingestion."""
@@ -86,13 +106,22 @@ async def store_project_index(
     modules: list[ModuleInfo],
     relationships: list[Relationship],
     root_dir: Path,
+    parse_errors: list[str] | None = None,
 ) -> IngestStats:
     """
     Store a fully parsed project with project-scoped reconciliation.
 
     One transaction covers deletions, node/edge writes and the conditional
     revision bump, so the graph and its indexing metadata stay consistent.
+
+    Raises:
+        IncompleteIngestionError: when ``parse_errors`` is non-empty —
+            the repository could not be fully observed, so nothing is
+            written and the last committed graph is preserved. Retry once
+            the sources are readable again.
     """
+    if parse_errors:
+        raise IncompleteIngestionError(list(parse_errors))
     stats = IngestStats()
     prefix = f"{project.id}::"
 
