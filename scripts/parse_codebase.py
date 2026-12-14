@@ -64,7 +64,7 @@ async def parse_codebase(
         logger.info("test_files_excluded", kept=len(files), total=len(discovered))
 
     packages, modules, relationships = await asyncio.to_thread(
-        parser.parse_project, files
+        parser.parse_project, files=files
     )
 
     parse_time = time.perf_counter() - start_time

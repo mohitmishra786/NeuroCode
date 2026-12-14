@@ -188,10 +188,13 @@ canonical IDs.
 ### POST /graph/update
 Update graph for changed files.
 
-Re-parses the changed files with the canonical parser and re-links
-relationships over the whole indexed project, so incremental results match
-a full re-parse. Requires a project indexed in the same session
-(`POST /graph/parse`); paths must fall under the indexed project root.
+Each path is routed to the indexed project that owns it (resolved from
+the database, deepest root wins, so several projects update
+independently in any order and after restarts). Changed files are
+re-parsed with the canonical parser and re-linked with their importers
+and dependencies, so incremental results match a full re-parse exactly;
+batches spanning multiple projects are split and applied per project.
+Paths outside every indexed project are rejected with 400.
 
 **Request Body:**
 ```json
@@ -254,9 +257,11 @@ Real-time updates connection.
 **Server Messages:**
 ```json
 {"type": "connected", "projects": [{"id": "github.com/owner/repo", "name": "repo", "revision": 6}]}
-{"type": "graph_updated", "added_count": 1, "modified_count": 0, "removed_count": 0, "affected_modules": ["repo::pkg/mod.py"], "revision": 7}
+{"type": "graph_updated", "project": "github.com/owner/repo", "added_count": 1, "modified_count": 0, "removed_count": 0, "affected_modules": ["github.com/owner/repo::pkg/mod.py"], "revision": 7}
 ```
 
-Reconnecting clients compare the reported revisions with the last revision
-they handled; a higher server revision means missed events, and the client
-refreshes while preserving its view state.
+Revisions are tracked per project: reconnecting clients compare each
+project's server revision with the last one they handled (newer
+`graph_updated` revisions for the same project are applied; duplicates
+and out-of-order deliveries are ignored), and a higher server revision
+means missed events, triggering a refresh that preserves the view state.

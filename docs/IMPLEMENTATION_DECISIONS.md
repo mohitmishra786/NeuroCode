@@ -171,3 +171,46 @@ extra correctness over revision comparison); starting watchers from an
 on-disk config file (the database already records every indexed project);
 resetting the client graph on update (destroys the exploration state the
 product exists to preserve).
+
+## D-010 — Phase 4.5: Incremental closure includes outgoing dependencies
+
+**Decision:** The incremental linking closure is: changed modules +
+their direct importers (incoming) + the direct dependencies of both
+(outgoing, from stored IMPORTS edges and the freshly parsed import
+statements). Package import targets expand by qualified-name prefix so
+`import pkg` and `__init__.py` re-exports participate in resolution.
+
+**Rationale:** The review's reproduction proved that changed modules
+could not resolve their own references to unchanged dependencies: the
+linker had no registry entries for them and silently dropped every
+outgoing edge. Cross-file calls require imports, so direct importers and
+direct dependencies are a sound and bounded closure; unrelated modules
+are never touched.
+
+**Rejected:** Reparsing the whole project on every edit (needless at
+scale); persisting raw reference lists on nodes to relink from graph
+properties alone (serialization machinery for marginal benefit — the
+closure reads only the few files that can actually change the output
+edges).
+
+## D-011 — Phase 4.5: The database routes project ownership; reindex is reconciliation
+
+**Decision:** Updates resolve the owning project per path from the
+database (deepest root wins), split mixed batches per project, and never
+rely on process-wide session state. Full ingestion is a reconciliation
+(`store_project_index`) that deletes obsolete modules (with symbol
+subtrees), packages and edges in the same transaction as the new writes,
+guarded by on-disk existence, with a conditional revision bump.
+
+**Rationale:** Single-session globals made every previously indexed
+project un-updatable, and MERGE-only ingestion accumulated deleted files
+forever — both directly reproduced against a real database. The
+existence guard means a parse failure can never delete a live module, and
+running deletion and creation in one transaction makes interrupted
+ingestion exactly a failed transaction. The revision bumps only on real
+change so equivalent reindexes do not desync connected clients.
+
+**Rejected:** Tracking "last indexed project" per process (the review's
+failing behavior); a separate cleanup job for obsolete entities (drifts
+from ingestion); resolving projects by module-ID prefix lookup only
+(moved checkouts and nested roots need the stored root paths too).

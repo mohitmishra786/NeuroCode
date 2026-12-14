@@ -436,6 +436,128 @@ Blocked / Deferred (with justification).
 
 ---
 
+## Phase 4.5 — Graph correctness and reliability (independent review remediation)
+
+- **Priority:** P0 (blocking Phase 5)
+- **Status:** Verified
+- **Problem statement:** An independent review of commit `6e6b779`
+  reproduced four integration failures against a real disposable Neo4j:
+  1. incremental updates silently lost the changed module's outgoing
+     dependency relationships (a comment-only edit dropped three edges);
+  2. after indexing two projects, the older one could no longer be
+     updated (HTTP 400 — process-wide single-project session state);
+  3. full reindexing retained deleted files (MERGE-only ingestion never
+     reconciled obsolete entities);
+  4. `Project-[:CONTAINS]->Package` links were never created (the
+     project was linked before the packages existed; `root_count` stayed
+     0).
+  Code review additionally flagged per-project WebSocket revision
+  tracking and frontend reconciliation correctness.
+- **Reproduction:** all four failures reproduced as
+  `tests/test_review_regressions.py` before any fix (5 failing tests
+  against the reviewed commit).
+- **Fixes (one per task, each with regression tests first):**
+  1. `e661305` — the incremental dependency closure now includes the
+     outgoing dependencies of the changed modules and their importers,
+     from both stored edges and the freshly parsed import statements;
+     package targets expand by qualified-name prefix. Unrelated modules
+     are still never reparsed (closure = changed + direct importers +
+     direct dependencies).
+  2. `6cbc823` — every update path is resolved to its owning project
+     from the database (deepest root wins, nested roots supported);
+     batches spanning projects are split and applied per project with
+     independent revisions; watchers route through the same splitting;
+     the session-root globals are gone (also removed a self-deadlock:
+     the mutation lock is taken only inside `apply_file_changes`).
+  3. `dd4cea5` — full ingestion is now a reconciliation shared by CLI
+     and API (`graph_db/ingest.store_project_index`): obsolete modules
+     (with symbol subtrees), packages, symbols and edges are deleted in
+     the same transaction that stores the new graph, guarded by on-disk
+     existence so parse failures never delete live modules; deleting
+     the last file empties the project; the revision advances only when
+     the graph changed (and a brand-new project publishes revision 1
+     without a double bump).
+  4. `652df40` — `link_project_roots` runs after packages are stored
+     (parse route, incremental update flow, both CLI scripts);
+     repeated indexing is idempotent.
+  5. `d2102fa` — per-project revision tracking on the client: the
+     review's masking example (A@100 hides B@3→4) is covered by a pure,
+     tested message processor; duplicate/out-of-order messages are
+     ignored; overlapping recovery refreshes are serialized.
+  6. `33dfe92` + `b686e59` — frontend reconciliation rewritten (see
+     below), plus three additional real defects the browser automation
+     exposed.
+  7. `5313ad5` — differential integration suite (see below); it exposed
+     and fixed two more defects: incremental updates never pruned
+     renamed-away package nodes, and unresolved symlinked paths
+     (macOS `/var` → `/private/var`) failed the project containment
+     check.
+- **Additional real defects found and fixed while verifying against the
+  real stack (all with regression tests):**
+  - The expand route omitted `child_count` for children, so no node
+    beyond level two could ever be expanded in the UI.
+  - The application attempted exactly one Neo4j connection at startup;
+    containerized databases routinely need tens of seconds, leaving the
+    API permanently degraded (`NEO4J_STARTUP_RETRY_SECONDS = 90`).
+  - Changes made while the backend was down were unrecoverable (no
+    filesystem event, no revision advance); the watch service now scans
+    each indexed project against its persisted baseline on startup and
+    flows differences through the incremental pipeline.
+  - Response validators rejected the backend's JSON `null` optional
+    fields — the graph **never rendered** against the real API.
+  - The WebSocket URL was hardcoded to port 8000 regardless of the
+    configured API base.
+  - `refreshAfterReconnect` kept stale cache entries, so re-expansion
+    allocated duplicate-suffixed IDs and destroyed expansion/selection
+    state; it now rebuilds the cache from scratch.
+  - Programmatic selection now sets React Flow's own `selected`
+    property, so restored selection is visually identical to a click.
+- **Files changed (main):** `backend/api/routes/graph.py`,
+  `backend/graph_db/ingest.py` (new), `backend/graph_db/neo4j_client.py`,
+  `backend/api/main.py`, `backend/watcher/service.py`,
+  `scripts/parse_codebase.py`, `scripts/parse_deep.py`,
+  `frontend/src/stores/treeStore.ts`,
+  `frontend/src/hooks/useWebSocket.ts`,
+  `frontend/src/types/graph.types.ts`,
+  `frontend/e2e/live-graph.mjs` (new, `npm run test:e2e`),
+  test suites (`test_review_regressions.py` new,
+  `test_differential.py` new, `test_incremental_integration.py`,
+  `test_graph_updates.py`, `test_project_identity.py`,
+  `treeStore.graphUpdate.test.ts`, `websocketRevisions.test.ts`,
+  `graph.types.test.ts`).
+- **Verification results (at HEAD `5313ad5` + docs):**
+  - Backend: **179 passed** (21 against real disposable Neo4j), ruff
+    clean, strict mypy clean (57 files)
+  - Frontend: `npm ci` clean, lint clean, type-check clean, **150
+    passed**, production build passes
+  - **Browser automation** (`node e2e/live-graph.mjs`: real Chromium +
+    Vite dev server + uvicorn + WebSocket + disposable Neo4j): 14/14
+    checks — graph render, 3-level expansion, method selection,
+    automatic add, live delete, rename without duplicates, edit with
+    preserved selection/branches, backend-restart reconnect recovery
+    with missed changes caught up and selection preserved
+  - **Live WebSocket verification** (`scripts/verify_phase4_live.py`):
+    modify→rev 2, add→3, delete→4, rename→5 (both paths), server
+    restart → watcher resumed → rev 6; all passed
+  - **CLI vs API ingestion equivalence** (real database): CLI index of
+    checkout A + API reindex of checkout B under one project key equals
+    a fresh single index exactly (32 nodes/65 edges compared with
+    labels, qualified names, content hashes, lines and edge properties)
+- **Remaining limitations:**
+  - The explorer still has no project picker (unscoped `/graph/root`
+    mixes projects); Phase 12 UI work.
+  - The startup catch-up scan reads every indexed file once at boot;
+    bounded and non-parsing, but Phase 8 should measure it on 10k-file
+    repositories.
+  - Browser automation is a manual npm script, not part of CI (needs
+    Docker + a display-free Chromium); CI runs the disposable-Neo4j
+    pytest suites instead.
+- **Commit SHAs:** e661305, 6cbc823, 652df40, dd4cea5, d2102fa,
+  33dfe92, b686e59, 5313ad5 (+ docs commits).
+- **Next milestone:** Phase 5 — change impact analysis (now unblocked).
+
+---
+
 ## Phase 5 — P1 — Change impact analysis
 
 - **Priority:** P1 (primary product differentiator)

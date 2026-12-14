@@ -30,23 +30,46 @@ restart, and CLI ingestion and API ingestion share the same state.
 
 ## Incremental updates
 
-`POST /graph/update` with absolute file paths:
+`POST /graph/update` with absolute file paths. Every path is routed to
+the indexed project that owns it (resolved from the database, deepest
+root wins; batches spanning projects are split and applied per project):
 
-1. **Resolve the project** from in-process state, or from
-   `Project.root_path` in the database (restart recovery).
-2. **Classify each path** against the persisted baseline: byte-identical
+1. **Classify each path** against the persisted baseline: byte-identical
    files are skipped without parsing; modified/new files are re-parsed
    canonically; deleted files are marked for removal. Unreadable files
    (mid-save) keep their old baseline and retry on the next update.
-3. **Compute the importer closure**: the changed modules plus every module
-   that imports them — through module edges, symbol edges, or package
-   imports (`import pkg`). Closure files are the only ones re-parsed.
-4. **Re-link the closure** with the canonical engine and keep the edges
-   touching the changed modules.
-5. **Commit atomically**: deletes, content clears, node writes, edge
+2. **Compute the linking closure**: the changed modules, their direct
+   importers, and the direct dependencies of both (from stored edges
+   and the freshly parsed import statements) — exactly the modules whose
+   edges can change. Unrelated modules are never reparsed.
+3. **Re-link the closure** with the canonical engine and keep the edges
+   touching the changed modules; obsolete packages whose directory was
+   renamed away are pruned.
+4. **Commit atomically**: deletes, content clears, node writes, edge
    writes and the revision bump run in one transaction. A failure leaves
-   the previous graph, baseline and revision intact; the same request can
-   simply be retried.
+   the previous graph, baseline and revision intact; the same request
+   can simply be retried.
+
+## Full reindexing (reconciliation)
+
+Re-running `POST /graph/parse` (or the CLI) does not merely merge: it
+reconciles the stored graph with the parsed state. Deleted files (with
+their symbols), removed symbols, renamed-away packages and obsolete
+relationships are removed in the same transaction as the new writes,
+scoped to the project's ID prefix so unrelated projects are untouched.
+A file whose path still exists on disk is never deleted by
+reconciliation (a parse error there means "keep the stored graph"). The
+revision advances only when the graph actually changed; an equivalent
+reindex does not bump it, and the first ingestion of a new project
+publishes revision 1.
+
+## Startup catch-up
+
+When the application starts, it resumes watchers for every indexed
+project and scans each project's files against the persisted baseline:
+changes made while the backend was down (which produce no filesystem
+event) flow through the incremental pipeline, advance the revision and
+broadcast, so reconnecting clients recover them.
 
 Unchanged modules and their relationships are never rewritten. The graph
 revision only advances after a successful commit.

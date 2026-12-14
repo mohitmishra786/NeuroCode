@@ -8,6 +8,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Independent-review remediation (four reproduced integration
+  failures):** incremental updates no longer drop the changed module's
+  outgoing dependency relationships (a comment-only edit used to delete
+  every edge to its imports); every update path is routed to its owning
+  indexed project from the database (indexing a second project no longer
+  blocks updates to the first, and restarts/watchers use the same
+  routing); full reindexing now reconciles obsolete entities — deleted
+  files, removed symbols, renamed-away packages and obsolete edges — in
+  the same transaction as the new writes, guarded by on-disk existence;
+  and Project→root-package CONTAINS links are created after packages are
+  stored (root queries previously returned `root_count` 0)
+- Six further defects found while driving the real stack: the expand
+  route omitted child counts (nothing beyond level two could be
+  expanded); a single Neo4j connection attempt at startup degraded the
+  API permanently against containerized databases (now a bounded retry
+  window); changes made while the backend was down are now caught by a
+  startup baseline scan; response validators rejected backend JSON nulls
+  (the graph never rendered against the real API); the WebSocket URL is
+  derived from the configured API base instead of hardcoded port 8000;
+  and reconnect recovery rebuilt the graph with duplicate-suffixed node
+  IDs, losing expansion and selection state
+- Graph revisions now advance on reindex only when the graph actually
+  changed; equivalent reindexes no longer bump
+
 ### Added
 
 - Live file watching: watchers resume for every indexed project at
