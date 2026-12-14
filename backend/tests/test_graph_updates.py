@@ -32,6 +32,8 @@ class FakeGraphStore:
         self.modules: dict[str, ModuleInfo] = {}  # id -> module
         self.baselines: dict[str, dict[str, Any]] = {}  # rel -> baseline
         self.imports: list[tuple[str, str]] = []  # (source module id, target id)
+        self.all_edges: list[tuple[str, str, str]] = []  # (source, target, type)
+        self.symbol_ids: dict[str, set[str]] = {}  # module id -> stored symbols
         self.package_ids: dict[str, str] = {}  # package id -> qualified name
         self.module_qualified_names: dict[str, str] = {}  # module id -> qn
         self.revision = 0
@@ -65,12 +67,16 @@ class FakeGraphStore:
         self, project: ProjectInfo, root_package_ids: list[str] | None = None
     ) -> str:
         def apply() -> None:
+            created = self.project is None
             self.project = {
                 "id": project.id,
                 "root_path": str(project.root_path),
                 "revision": self.revision or 1,
                 "root_count": len(root_package_ids or []),
             }
+            # Mirror the real ON CREATE SET proj.revision = 1.
+            if created and self.revision == 0:
+                self.revision = 1
             self.write_calls.append("create_project")
 
         self._stage(apply)
@@ -98,11 +104,14 @@ class FakeGraphStore:
     async def bulk_create_nodes(self, modules: list[ModuleInfo]) -> int:
         def apply() -> None:
             hasher = HashCalculator()
+            from graph_db.ingest import module_symbol_ids
+
             for module in modules:
                 hashes = hasher.hash_tree(module)
                 rel = module.id.split("::", 1)[1]
                 self.modules[module.id] = module
                 self.module_qualified_names[module.id] = module.qualified_name
+                self.symbol_ids[module.id] = set(module_symbol_ids(module))
                 self.baselines[rel] = {
                     "id": module.id,
                     "path": str(module.path),
@@ -118,12 +127,94 @@ class FakeGraphStore:
     async def bulk_create_relationships(self, relationships: list[Relationship]) -> int:
         def apply() -> None:
             for rel in relationships:
+                triple = (
+                    rel.source_id,
+                    rel.target_id,
+                    rel.relationship_type.value.upper(),
+                )
+                self.all_edges.append(triple)
                 if rel.relationship_type.value == "imports":
                     self.imports.append((rel.source_id, rel.target_id))
             self.write_calls.append("bulk_create_relationships")
 
         self._stage(apply)
         return len(relationships)
+
+    async def list_module_ids(self, project_key: str) -> list[str]:
+        return sorted(self.modules.keys())
+
+    async def list_package_ids(self, project_key: str) -> list[str]:
+        return sorted(self.package_ids.keys())
+
+    async def list_project_edges(
+        self, project_key: str
+    ) -> list[tuple[str, str, str]]:
+        return list(self.all_edges)
+
+    async def delete_modules_by_ids(self, module_ids: list[str]) -> int:
+        def apply() -> None:
+            for module_id in module_ids:
+                rel = module_id.split("::", 1)[1]
+                self.baselines.pop(rel, None)
+                self.modules.pop(module_id, None)
+                self.module_qualified_names.pop(module_id, None)
+                self.symbol_ids.pop(module_id, None)
+            self.all_edges = [
+                e for e in self.all_edges
+                if not any(
+                    e[i] == mid or e[i].startswith(mid + "::")
+                    for mid in module_ids for i in (0, 1)
+                )
+            ]
+            self.write_calls.append("delete_modules_by_ids")
+
+        self._stage(apply)
+        return len(module_ids)
+
+    async def delete_packages_by_ids(self, package_ids: list[str]) -> int:
+        def apply() -> None:
+            for package_id in package_ids:
+                self.package_ids.pop(package_id, None)
+                self.all_edges = [
+                    e for e in self.all_edges
+                    if e[0] != package_id and e[1] != package_id
+                ]
+            self.write_calls.append("delete_packages_by_ids")
+
+        self._stage(apply)
+        return len(package_ids)
+
+    async def delete_edge(self, source_id: str, target_id: str, rel_type: str) -> int:
+        def apply() -> None:
+            triple = (source_id, target_id, rel_type.upper())
+            if triple in self.all_edges:
+                self.all_edges.remove(triple)
+
+        self._stage(apply)
+        return 1
+
+    async def reconcile_module_symbols(
+        self, module_id: str, keep_symbol_ids: list[str]
+    ) -> int:
+        # Computed at call time (the fake is single-fibered per transaction).
+        stored = self.symbol_ids.get(module_id, set())
+        removed = stored - set(keep_symbol_ids)
+
+        def apply() -> None:
+            self.symbol_ids[module_id] = stored & set(keep_symbol_ids)
+            self.all_edges = [
+                e for e in self.all_edges
+                if not any(
+                    e[i] == sid or e[i].startswith(sid + "::")
+                    for sid in removed for i in (0, 1)
+                )
+            ]
+
+        self._stage(apply)
+        return len(removed)
+
+    async def get_project_revision(self, project_key: str) -> int:
+        return self.revision
 
     async def delete_module(self, module_path: str) -> int:
         def apply() -> None:
@@ -249,7 +340,8 @@ async def test_mixed_update(store: FakeGraphStore, tmp_path: Path) -> None:
     result = await graph.update_changed_files(request, cast(Neo4jClient, store))
     assert result.status == "completed"
     assert result.files_updated == 2
-    assert store.revision == 1
+    # Fresh ingestion set revision 1; the update bumps to 2.
+    assert store.revision == 2
     assert "delete_module" in store.write_calls
     assert "clear_module_contents" in store.write_calls
     # Canonical project-scoped IDs.
@@ -257,7 +349,7 @@ async def test_mixed_update(store: FakeGraphStore, tmp_path: Path) -> None:
     # Deleted module left the baseline.
     assert all(b["id"] != "testproj::c.py" for b in store.baselines.values())
     assert (await graph.update_changed_files(request, cast(Neo4jClient, store))).status == "no_changes"
-    assert store.revision == 1  # no-op did not bump
+    assert store.revision == 2  # no-op did not bump
 
 async def test_update_requires_indexed_project(
     store: FakeGraphStore, tmp_path: Path
@@ -310,8 +402,9 @@ async def test_failed_update_rolls_back_and_retries(
             graph.UpdateRequest(paths=[str(path)]), cast(Neo4jClient, store)
         )
     assert exc.value.status_code == 500
-    # The failed transaction left graph and baseline intact.
-    assert store.revision == 0
+    # The failed transaction left graph, baseline and revision intact
+    # (revision 1 comes from the initial ingestion).
+    assert store.revision == 1
     assert all(
         "extra" not in (m.functions[-1].name if m.functions else "")
         for m in [store.modules["testproj::new.py"]]
@@ -321,7 +414,7 @@ async def test_failed_update_rolls_back_and_retries(
         graph.UpdateRequest(paths=[str(path)]), cast(Neo4jClient, store)
     )
     assert result.status == "completed"
-    assert store.revision == 1
+    assert store.revision == 2
     assert any(f.name == "extra" for f in store.modules["testproj::new.py"].functions)
 
 async def test_update_after_restart_uses_persisted_baseline(
@@ -345,7 +438,8 @@ async def test_update_after_restart_uses_persisted_baseline(
         graph.UpdateRequest(paths=[str(second)]), cast(Neo4jClient, store)
     )
     assert result.status == "completed"
-    assert result.revision == 1
+    # Ingestion set revision 1; the post-restart update bumps to 2.
+    assert result.revision == 2
 
     # The importer (first.py) is in the closure and its edge is rewritten.
     edges = [

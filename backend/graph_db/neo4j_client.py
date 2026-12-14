@@ -692,6 +692,118 @@ class Neo4jClient(LoggerMixin):
         results = await self.execute_query(query, {"project_key": project_key})
         return results[0]["revision"] if results else 0
 
+    async def get_project_revision(self, project_key: str) -> int:
+        """Current committed revision of a project (0 when unknown)."""
+        results = await self.execute_query(
+            "MATCH (proj:Project {id: $project_key}) "
+            "RETURN coalesce(proj.revision, 0) as revision",
+            {"project_key": project_key},
+        )
+        return results[0]["revision"] if results else 0
+
+    async def list_module_ids(self, project_key: str) -> list[str]:
+        """All module IDs stored for a project."""
+        results = await self.execute_query(
+            "MATCH (m:Module) WHERE m.id STARTS WITH $prefix RETURN m.id as id",
+            {"prefix": f"{project_key}::"},
+        )
+        return [r["id"] for r in results]
+
+    async def list_package_ids(self, project_key: str) -> list[str]:
+        """All package IDs stored for a project."""
+        results = await self.execute_query(
+            "MATCH (p:Package) WHERE p.id STARTS WITH $prefix RETURN p.id as id",
+            {"prefix": f"{project_key}::"},
+        )
+        return [r["id"] for r in results]
+
+    async def list_project_edges(self, project_key: str) -> list[tuple[str, str, str]]:
+        """All stored relationships with both endpoints in the project."""
+        results = await self.execute_query(
+            "MATCH (a)-[r]->(b) "
+            "WHERE a.id STARTS WITH $prefix AND b.id STARTS WITH $prefix "
+            "RETURN a.id as source, b.id as target, type(r) as rel_type",
+            {"prefix": f"{project_key}::"},
+        )
+        return [(r["source"], r["target"], r["rel_type"]) for r in results]
+
+    async def delete_modules_by_ids(self, module_ids: list[str]) -> int:
+        """DETACH-delete modules, their symbol subtrees and relationships."""
+        if not module_ids:
+            return 0
+        results = await self.execute_query(
+            """
+            UNWIND $ids as mid
+            MATCH (m:Module {id: mid})
+            OPTIONAL MATCH (m)-[:CONTAINS*0..]->(descendant)
+            WITH collect(DISTINCT descendant) as nodes
+            UNWIND nodes as node
+            DETACH DELETE node
+            RETURN count(node) as deleted
+            """,
+            {"ids": module_ids},
+        )
+        return results[0]["deleted"] if results else 0
+
+    async def delete_packages_by_ids(self, package_ids: list[str]) -> int:
+        """
+        DETACH-delete packages by exact ID.
+
+        Modules and symbols under a deleted package are reconciled
+        separately through their own obsolete-module IDs; this removes the
+        package nodes and their relationships.
+        """
+        if not package_ids:
+            return 0
+        results = await self.execute_query(
+            "UNWIND $ids as pid MATCH (p:Package {id: pid}) "
+            "DETACH DELETE p RETURN count(p) as deleted",
+            {"ids": package_ids},
+        )
+        return results[0]["deleted"] if results else 0
+
+    async def delete_edge(
+        self, source_id: str, target_id: str, rel_type: str
+    ) -> int:
+        """Delete one relationship between two nodes by exact IDs."""
+        safe_type = _validate_relationship_type(rel_type.upper())
+        results = await self.execute_query(
+            f"MATCH (a {{id: $source_id}})-[r:{safe_type}]->(b {{id: $target_id}}) "
+            "DELETE r RETURN count(r) as deleted",
+            {"source_id": source_id, "target_id": target_id},
+        )
+        return results[0]["deleted"] if results else 0
+
+    async def reconcile_module_symbols(
+        self, module_id: str, keep_symbol_ids: list[str]
+    ) -> int:
+        """
+        Delete symbols under a module that are not in the keep list.
+
+        Covers classes, methods, nested definitions and variables. The
+        module node itself is preserved. Must run inside a transaction.
+        """
+        if not keep_symbol_ids and not await self._module_has_symbols(module_id):
+            return 0
+        results = await self.execute_query(
+            """
+            MATCH (m:Module {id: $module_id})-[:CONTAINS*1..4]->(s)
+            WHERE NOT s.id IN $keep_ids
+            DETACH DELETE s
+            RETURN count(s) as deleted
+            """,
+            {"module_id": module_id, "keep_ids": keep_symbol_ids},
+        )
+        return results[0]["deleted"] if results else 0
+
+    async def _module_has_symbols(self, module_id: str) -> bool:
+        results = await self.execute_query(
+            "MATCH (m:Module {id: $module_id})-[:CONTAINS*1..4]->(s) "
+            "RETURN count(s) as total LIMIT 1",
+            {"module_id": module_id},
+        )
+        return bool(results and results[0]["total"] > 0)
+
     async def create_package(self, package: PackageInfo) -> str:
         """
         Create a package node in the graph.

@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from api.dependencies import require_neo4j_client
 from api.path_security import validate_parse_directory
+from graph_db.ingest import store_project_index
 from graph_db.neo4j_client import Neo4jClient
 from merkle.change_detector import ChangeDetector, ChangeSet
 from merkle.hash_calculator import HashCalculator
@@ -136,6 +137,7 @@ class ParseResponse(BaseModel):
     modules_parsed: int = 0
     relationships_created: int = 0
     errors: list[str] = []
+    revision: int = 0  # Committed graph revision after this ingestion
 
 
 class UpdateRequest(BaseModel):
@@ -696,10 +698,26 @@ async def parse_codebase(
     )
 
     if not modules and not packages:
+        # Empty repository (or entirely unreadable sources): reconcile the
+        # stored graph down to reality instead of returning early, so
+        # deleting the last file and reindexing clears the project.
+        stats = await store_project_index(
+            client,
+            project_parser.project,
+            [],
+            [],
+            [],
+            root_dir=codebase_path,
+        )
+        errors = list(project_parser.errors)
+        if not errors:
+            errors = ["No Python files found"]
         return ParseResponse(
             status="completed",
             modules_parsed=0,
-            errors=["No Python files found"],
+            relationships_created=stats.relationships_created,
+            revision=stats.revision,
+            errors=errors,
         )
 
     if not modules:
@@ -709,27 +727,17 @@ async def parse_codebase(
             errors=project_parser.errors,
         )
 
-    # Store in Neo4j
+    # Store in Neo4j (reconciled, atomic).
     try:
         async with _mutation_lock:
-            # Persist the indexing baseline (content + symbol hashes) on
-            # the nodes themselves so incremental updates survive restarts.
-            from merkle.hash_calculator import HashCalculator
-
-            hasher = HashCalculator()
-            for module in modules:
-                hasher.hash_tree(module)
-
-            await client.create_project(project_parser.project)
-            await client.bulk_create_packages(packages)
-            # Link the project to its root packages AFTER they are stored;
-            # MERGE keeps repeated indexing idempotent.
-            root_package_ids = [p.id for p in packages if not p.parent_id]
-            await client.link_project_roots(
-                project_parser.project_key, root_package_ids
+            stats = await store_project_index(
+                client,
+                project_parser.project,
+                packages,
+                modules,
+                relationships,
+                root_dir=project_parser.root,
             )
-            nodes_created = await client.bulk_create_nodes(modules)
-            rels_created = await client.bulk_create_relationships(relationships)
 
             # Watch the indexed project for live changes (no-op when the
             # watcher is disabled via settings).
@@ -741,15 +749,19 @@ async def parse_codebase(
             "parse_completed",
             modules=len(modules),
             packages=len(packages),
-            nodes=nodes_created,
-            relationships=rels_created,
+            nodes=stats.nodes_created,
+            relationships=stats.relationships_created,
+            deleted_modules=stats.modules_deleted,
+            deleted_symbols=stats.symbols_deleted,
+            changed=stats.changed,
             project=project_parser.project_key,
         )
 
         return ParseResponse(
             status="completed",
             modules_parsed=len(modules),
-            relationships_created=rels_created,
+            relationships_created=stats.relationships_created,
+            revision=stats.revision,
             errors=project_parser.errors,
         )
 

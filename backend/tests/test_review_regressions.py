@@ -19,6 +19,7 @@ from test_incremental_integration; skipped without Docker).
 
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi import BackgroundTasks, HTTPException
@@ -330,23 +331,22 @@ class TestTask2MultiProjectRouting:
 class TestTask3ReindexReconciliation:
     """P0: full reindexing must reconcile obsolete entities."""
 
+    async def _index(self, client: Neo4jClient, root: Path, key: str) -> None:
+        await graph.parse_codebase(
+            graph.ParseRequest(path=str(root), project=key),
+            BackgroundTasks(),
+            client,
+        )
+
     async def test_deleted_file_disappears_after_reindex(
         self, review_client: Neo4jClient, tmp_path: Path
     ) -> None:
         root = tmp_path / "repo"
         _make_chain_project(root)
-        await graph.parse_codebase(
-            graph.ParseRequest(path=str(root), project="t3"),
-            BackgroundTasks(),
-            review_client,
-        )
+        await self._index(review_client, root, "t3")
 
         (root / "beta.py").unlink()
-        await graph.parse_codebase(
-            graph.ParseRequest(path=str(root), project="t3"),
-            BackgroundTasks(),
-            review_client,
-        )
+        await self._index(review_client, root, "t3")
 
         remaining = await review_client.execute_query(
             "MATCH (m:Module) WHERE m.id STARTS WITH 't3::' RETURN m.id as id"
@@ -360,24 +360,190 @@ class TestTask3ReindexReconciliation:
     ) -> None:
         root = tmp_path / "repo"
         _make_chain_project(root)
-        await graph.parse_codebase(
-            graph.ParseRequest(path=str(root), project="t3s"),
-            BackgroundTasks(),
-            review_client,
-        )
+        await self._index(review_client, root, "t3s")
 
         # Remove the whole Alpha class from alpha.py.
         (root / "alpha.py").write_text("from gamma import helper\n\n\ndef use():\n    return helper()\n")
-        await graph.parse_codebase(
-            graph.ParseRequest(path=str(root), project="t3s"),
-            BackgroundTasks(),
-            review_client,
-        )
+        await self._index(review_client, root, "t3s")
 
         stale = await review_client.execute_query(
             "MATCH (n) WHERE n.id = 't3s::alpha.py::Alpha' RETURN n.id as id"
         )
         assert not stale, "deleted class retained after reindex"
+
+    async def test_deleted_method_disappears_after_reindex(
+        self, review_client: Neo4jClient, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "repo"
+        _make_chain_project(root)
+        await self._index(review_client, root, "t3m")
+
+        # Remove only the method.
+        (root / "alpha.py").write_text("from gamma import helper\n\n\nclass Alpha:\n    def other(self) -> str:\n        return helper()\n")
+        await self._index(review_client, root, "t3m")
+
+        stale = await review_client.execute_query(
+            "MATCH (n) WHERE n.id = 't3m::alpha.py::Alpha::call_helper' "
+            "RETURN n.id as id"
+        )
+        assert not stale, "deleted method retained after reindex"
+        kept = await review_client.execute_query(
+            "MATCH (n) WHERE n.id = 't3m::alpha.py::Alpha::other' RETURN n.id as id"
+        )
+        assert kept, "new method missing after reindex"
+
+    async def test_removed_import_edge_disappears_after_reindex(
+        self, review_client: Neo4jClient, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "repo"
+        _make_chain_project(root)
+        await self._index(review_client, root, "t3i")
+
+        # Both files still exist; only the relationship is obsolete.
+        (root / "alpha.py").write_text("class Alpha:\n    def call_helper(self) -> str:\n        return 'plain'\n")
+        await self._index(review_client, root, "t3i")
+
+        edges = await _edges_touching(review_client, "t3i::alpha.py")
+        assert ("t3i::alpha.py", "t3i::gamma.py", "IMPORTS") not in edges
+        assert not any(t == "t3i::gamma.py::helper" for (_s, t, _r) in edges)
+
+    async def test_renamed_package_reconciles_after_reindex(
+        self, review_client: Neo4jClient, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "repo"
+        root.mkdir()
+        pkg = root / "pkg"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("")
+        (pkg / "demo.py").write_text("def run(): pass\n")
+        await self._index(review_client, root, "t3p")
+
+        (root / "pkg").rename(root / "pkgx")
+        await self._index(review_client, root, "t3p")
+
+        nodes = await review_client.execute_query(
+            "MATCH (n) WHERE n.id STARTS WITH 't3p::' RETURN n.id as id"
+        )
+        ids = {r["id"] for r in nodes}
+        assert "t3p::pkg" not in ids
+        assert "t3p::pkg/demo.py" not in ids
+        assert "t3p::pkgx" in ids
+        assert "t3p::pkgx/demo.py" in ids
+
+    async def test_removing_last_file_empties_the_project(
+        self, review_client: Neo4jClient, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "repo"
+        root.mkdir()
+        (root / "only.py").write_text("def only(): pass\n")
+        await self._index(review_client, root, "t3e")
+
+        (root / "only.py").unlink()
+        await self._index(review_client, root, "t3e")
+
+        remaining = await review_client.execute_query(
+            "MATCH (n) WHERE n.id STARTS WITH 't3e::' RETURN n.id as id"
+        )
+        assert not remaining, f"empty repo retained nodes: {remaining}"
+
+    async def test_equivalent_reindex_does_not_bump_revision(
+        self, review_client: Neo4jClient, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "repo"
+        _make_chain_project(root)
+        await self._index(review_client, root, "t3r")
+        revisions = {
+            p["id"]: p["revision"] for p in await review_client.list_projects()
+        }
+        after_first = revisions["t3r"]
+
+        await self._index(review_client, root, "t3r")  # nothing changed
+        revisions = {
+            p["id"]: p["revision"] for p in await review_client.list_projects()
+        }
+        assert revisions["t3r"] == after_first, "equivalent reindex bumped revision"
+
+        (root / "gamma.py").write_text("def helper() -> str:\n    return 'v2'\n")
+        await self._index(review_client, root, "t3r")
+        revisions = {
+            p["id"]: p["revision"] for p in await review_client.list_projects()
+        }
+        assert revisions["t3r"] == after_first + 1, "changed reindex did not bump"
+
+    async def test_failed_reindex_preserves_previous_graph(
+        self, review_client: Neo4jClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        root = tmp_path / "repo"
+        _make_chain_project(root)
+        await self._index(review_client, root, "t3f")
+        before = await _snapshot(review_client)
+
+        (root / "beta.py").unlink()
+        original = Neo4jClient.bulk_create_relationships
+
+        async def flaky(self: Neo4jClient, rels: list[Any]) -> int:
+            raise RuntimeError("simulated write failure")
+
+        monkeypatch.setattr(Neo4jClient, "bulk_create_relationships", flaky)
+        with pytest.raises(HTTPException) as exc_info:
+            await self._index(review_client, root, "t3f")
+        assert exc_info.value.status_code == 500
+        monkeypatch.setattr(
+            Neo4jClient, "bulk_create_relationships", original
+        )
+
+        # The failed ingestion rolled back: the deleted module is back.
+        assert await _snapshot(review_client) == before
+
+    async def test_unrelated_project_untouched_by_reindex(
+        self, review_client: Neo4jClient, tmp_path: Path
+    ) -> None:
+        repo_a = tmp_path / "repo_a"
+        repo_b = tmp_path / "repo_b"
+        _make_chain_project(repo_a)
+        _make_chain_project(repo_b)
+        await self._index(review_client, repo_a, "t3ua")
+        await self._index(review_client, repo_b, "t3ub")
+        before_b = await _edges_touching(review_client, "t3ub::")
+
+        (repo_a / "beta.py").unlink()
+        await self._index(review_client, repo_a, "t3ua")
+
+        assert await _edges_touching(review_client, "t3ub::") == before_b
+        nodes = await review_client.execute_query(
+            "MATCH (m:Module) WHERE m.id = 't3ua::beta.py' RETURN m.id as id"
+        )
+        assert not nodes
+
+    async def test_reindexed_graph_equals_fresh_index(
+        self, review_client: Neo4jClient, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "repo"
+        _make_chain_project(root)
+        (root / "pkg" / "__init__.py").parent.mkdir(exist_ok=True)
+        (root / "pkg" / "__init__.py").write_text("")
+        (root / "pkg" / "mod.py").write_text("def inner(): pass\n")
+        await self._index(review_client, root, "t3eq")
+
+        # Mutations: delete beta, drop the import in alpha, remove pkg.
+        (root / "beta.py").unlink()
+        (root / "alpha.py").write_text("class Alpha:\n    def call_helper(self) -> str:\n        return 'plain'\n")
+        import shutil
+
+        shutil.rmtree(root / "pkg")
+        await self._index(review_client, root, "t3eq")
+        reindexed = await _snapshot(review_client)
+
+        # Fresh index in a cleared database for comparison.
+        await review_client.clear_database()
+        await review_client.initialize_schema()
+        await self._index(review_client, root, "t3eq")
+        fresh = await _snapshot(review_client)
+
+        assert reindexed == fresh, (
+            "reindexed graph diverges from a fresh index"
+        )
+
 
 class TestTask4ProjectPackageHierarchy:
     """P1: Project CONTAINS root packages, linked after creation."""

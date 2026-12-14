@@ -83,15 +83,8 @@ async def parse_codebase(
     if not modules:
         return {"error": "No modules parsed", "errors": parser.errors}
 
-    # Persist the indexing baseline (content + symbol hashes) exactly like
-    # the REST API route so both ingestion paths share one baseline.
-    from merkle.hash_calculator import HashCalculator
-
-    hasher = HashCalculator()
-    for module in modules:
-        hasher.hash_tree(module)
-
-    # Connect to Neo4j and store
+    # Store in Neo4j: reconciled full ingestion, one transaction (the same
+    # path as the REST API).
     logger.info("connecting_to_neo4j")
     client = Neo4jClient()
 
@@ -104,40 +97,32 @@ async def parse_codebase(
 
         await client.initialize_schema()
 
-        # Store the project identity; root packages are linked after they
-        # exist (see link_project_roots below).
-        logger.info("storing_project", project=parser.project_key)
-        await client.create_project(parser.project)
+        from graph_db.ingest import store_project_index
 
-        logger.info("storing_packages", count=len(packages))
-        packages_created = await client.bulk_create_packages(packages)
-
-        # Link the project to its root packages after creation.
-        root_package_ids = [p.id for p in packages if not p.parent_id]
-        await client.link_project_roots(parser.project_key, root_package_ids)
-
-        logger.info("storing_nodes", count=len(modules))
-        nodes_created = await client.bulk_create_nodes(modules)
-
-        logger.info("storing_relationships", count=len(relationships))
-        rels_created = await client.bulk_create_relationships(relationships)
+        stats = await store_project_index(
+            client, parser.project, packages, modules, relationships,
+            root_dir=parser.root,
+        )
 
         total_time = time.perf_counter() - start_time
 
-        stats = {
+        result = {
             "status": "completed",
-            "packages_created": packages_created,
+            "packages_created": len(packages),
             "modules_parsed": len(modules),
-            "nodes_created": nodes_created,
-            "relationships_created": rels_created,
+            "nodes_created": stats.nodes_created,
+            "relationships_created": stats.relationships_created,
+            "modules_deleted": stats.modules_deleted,
+            "symbols_deleted": stats.symbols_deleted,
+            "revision": stats.revision,
             "symbols_resolved": len(parser.symbols),
             "errors": parser.errors,
             "parse_time_seconds": round(parse_time, 2),
             "total_time_seconds": round(total_time, 2),
         }
 
-        logger.info("parsing_complete", **stats)
-        return stats
+        logger.info("parsing_complete", **result)
+        return result
 
     finally:
         await client.close()

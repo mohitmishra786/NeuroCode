@@ -1,0 +1,203 @@
+"""
+Project ingestion orchestration shared by the CLI scripts and the REST API.
+
+Full ingestion is a *reconciliation*, not a blind merge: entities that no
+longer exist in the parsed project (deleted files, removed symbols,
+removed packages, obsolete relationships) are removed in the same
+transaction that stores the new graph, so a reindexed project equals a
+fresh index exactly.
+
+Safety rules:
+- Deletions are scoped to the project's ``project_key::`` ID prefix, so
+  unrelated projects are never touched.
+- An obsolete module/package is only deleted when its file/directory no
+  longer exists on disk; a path that still exists means parsing failed
+  for it and the stored graph must be preserved.
+- The revision only advances when the graph actually changed.
+- Everything commits in one transaction; a failure leaves the previous
+  graph intact.
+
+Requires Python 3.11+.
+"""
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from graph_db.neo4j_client import Neo4jClient
+from merkle.hash_calculator import HashCalculator
+from parser.models import (
+    ClassInfo,
+    FunctionInfo,
+    ModuleInfo,
+    PackageInfo,
+    ProjectInfo,
+    Relationship,
+)
+
+
+@dataclass(slots=True)
+class IngestStats:
+    """Outcome of one reconciled full ingestion."""
+
+    nodes_created: int = 0
+    relationships_created: int = 0
+    modules_deleted: int = 0
+    packages_deleted: int = 0
+    symbols_deleted: int = 0
+    edges_deleted: int = 0
+    revision: int = 0
+    changed: bool = False
+    notes: list[str] = field(default_factory=list)
+
+
+def module_symbol_ids(module: ModuleInfo) -> list[str]:
+    """All symbol node IDs defined under a module (recursive)."""
+
+    def walk_function(func: FunctionInfo) -> list[str]:
+        ids = [func.id]
+        for nested in func.nested_functions:
+            ids.extend(walk_function(nested))
+        return ids
+
+    def walk_class(cls: ClassInfo) -> list[str]:
+        ids = [cls.id]
+        for method in cls.methods:
+            ids.extend(walk_function(method))
+        for var in cls.class_variables:
+            ids.append(var.id)
+        for nested in cls.nested_classes:
+            ids.extend(walk_class(nested))
+        return ids
+
+    ids: list[str] = []
+    for cls in module.classes:
+        ids.extend(walk_class(cls))
+    for func in module.functions:
+        ids.extend(walk_function(func))
+    for var in module.variables:
+        ids.append(var.id)
+    return ids
+
+
+async def store_project_index(
+    client: Neo4jClient,
+    project: ProjectInfo,
+    packages: list[PackageInfo],
+    modules: list[ModuleInfo],
+    relationships: list[Relationship],
+    root_dir: Path,
+) -> IngestStats:
+    """
+    Store a fully parsed project with project-scoped reconciliation.
+
+    One transaction covers deletions, node/edge writes and the conditional
+    revision bump, so the graph and its indexing metadata stay consistent.
+    """
+    stats = IngestStats()
+    prefix = f"{project.id}::"
+
+    # Symbol/content hashes are persisted with the nodes (incremental
+    # baseline).
+    hasher = HashCalculator()
+    for module in modules:
+        hasher.hash_tree(module)
+
+    # --- current stored state ------------------------------------------
+    old_module_ids = set(await client.list_module_ids(project.id))
+    old_package_ids = set(await client.list_package_ids(project.id))
+    old_edges = set(await client.list_project_edges(project.id))
+    old_baselines = {
+        entry["id"]: entry for entry in await client.get_module_baselines(project.id)
+    }
+    old_revision = await client.get_project_revision(project.id)
+
+    new_module_ids = {m.id for m in modules}
+    new_package_ids = {p.id for p in packages}
+    new_edges = {
+        (r.source_id, r.target_id, r.relationship_type.value.upper())
+        for r in relationships
+    }
+
+    # --- obsolete entities, guarded by on-disk existence ----------------
+    obsolete_modules = sorted(
+        module_id
+        for module_id in old_module_ids - new_module_ids
+        if not (root_dir / module_id.removeprefix(prefix)).exists()
+    )
+    kept_for_read_failure = (old_module_ids - new_module_ids) - set(obsolete_modules)
+    if kept_for_read_failure:
+        stats.notes.append(
+            f"{len(kept_for_read_failure)} module(s) left in place; "
+            "their files exist but parsing reported errors"
+        )
+    obsolete_packages = sorted(
+        package_id
+        for package_id in old_package_ids - new_package_ids
+        if not (root_dir / package_id.removeprefix(prefix)).exists()
+    )
+    obsolete_edges = sorted(old_edges - new_edges)
+
+    # --- change detection for the revision ------------------------------
+    changed = bool(obsolete_modules or obsolete_packages or obsolete_edges)
+    if not changed:
+        for module in modules:
+            base = old_baselines.get(module.id)
+            if base is None or (base.get("content_hash") or "") != module.content_hash:
+                changed = True
+                break
+    if not changed:
+        changed = old_module_ids != new_module_ids or old_package_ids != new_package_ids
+
+    # --- one atomic transaction -----------------------------------------
+    async with client.graph_update():
+        await client.create_project(project)
+        await client.bulk_create_packages(packages)
+        root_package_ids = [p.id for p in packages if not p.parent_id]
+        await client.link_project_roots(project.id, root_package_ids)
+
+        if obsolete_packages:
+            stats.packages_deleted = await client.delete_packages_by_ids(
+                obsolete_packages
+            )
+        if obsolete_modules:
+            stats.modules_deleted = await client.delete_modules_by_ids(
+                obsolete_modules
+            )
+
+        # Symbol reconciliation: only for modules whose content actually
+        # changed (or are new), keeping equivalent reindexes cheap.
+        for module in modules:
+            base = old_baselines.get(module.id)
+            content_changed = base is None or (
+                (base.get("content_hash") or "") != module.content_hash
+            )
+            if not content_changed:
+                continue
+            stats.symbols_deleted += await client.reconcile_module_symbols(
+                module.id, module_symbol_ids(module)
+            )
+
+        for source_id, target_id, rel_type in obsolete_edges:
+            stats.edges_deleted += await client.delete_edge(
+                source_id, target_id, rel_type
+            )
+
+        stats.nodes_created = await client.bulk_create_nodes(modules)
+        stats.relationships_created = await client.bulk_create_relationships(
+            relationships
+        )
+
+        if changed:
+            if old_revision == 0:
+                # First ingestion of a new project: the ON CREATE rule
+                # already set revision 1 in create_project above.
+                stats.revision = 1
+            else:
+                stats.revision = await client.bump_revision(project.id)
+        else:
+            stats.revision = old_revision or await client.get_project_revision(
+                project.id
+            )
+
+    stats.changed = changed
+    return stats
