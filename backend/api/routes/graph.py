@@ -877,7 +877,13 @@ async def _apply_updates(
     """
     for path in paths:
         try:
-            path.relative_to(root)
+            resolved = path.resolve()
+        except OSError:
+            raise HTTPException(
+                status_code=400, detail=f"Path cannot be resolved: {path}"
+            )
+        try:
+            resolved.relative_to(root)
         except ValueError:
             raise HTTPException(
                 status_code=400, detail=f"Path outside the indexed project: {path}"
@@ -898,6 +904,13 @@ async def _apply_updates(
 
     # 2. Classify each path against the baseline (parses only changed files).
     for path in sorted(set(paths)):
+        # Resolve symlinks (e.g. macOS /var -> /private/var) so the
+        # containment check against the stored root is reliable.
+        try:
+            path = path.resolve()
+        except OSError as e:
+            logger.warning("update_path_resolve_failed", path=str(path), error=str(e))
+            continue
         try:
             rel = path.relative_to(root).as_posix()
         except ValueError:
@@ -1021,6 +1034,25 @@ async def _apply_updates(
     edges = [rel for rel in relationships if touches_changed(rel)]
 
     # 5. Commit atomically; the revision only advances on success.
+    #    Bounded package reconciliation: ancestor directories of the
+    #    changed files may have been renamed or removed; prune the stored
+    #    package nodes whose directories no longer exist.
+    stale_package_ids: list[str] = []
+    if changed_rels:
+        candidate_dirs: set[Path] = set()
+        for rel in changed_rels:
+            current = root / rel
+            for parent in current.parents:
+                if parent == root:
+                    break
+                candidate_dirs.add(parent)
+        if candidate_dirs:
+            stored_package_ids = await client.list_package_ids(project_key)
+            for package_id in stored_package_ids:
+                package_dir = root / package_id.removeprefix(f"{project_key}::")
+                if package_dir in candidate_dirs and not package_dir.exists():
+                    stale_package_ids.append(package_id)
+
     async with client.graph_update():
         await client.create_project(project_parser.project)
         await client.bulk_create_packages(project_parser.packages)
@@ -1032,6 +1064,8 @@ async def _apply_updates(
         await client.link_project_roots(project_key, root_package_ids)
         for path in deleted:
             await client.delete_module(str(path))
+        if stale_package_ids:
+            await client.delete_packages_by_ids(stale_package_ids)
         for module in replacements:
             await client.clear_module_contents(str(module.path))
         if replacements:
