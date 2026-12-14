@@ -337,13 +337,40 @@ class Neo4jClient(LoggerMixin):
         Initialize the graph schema with indexes and constraints.
 
         Safe to call multiple times (uses IF NOT EXISTS).
-        Creates constraints and indexes in parallel for faster initialization.
+        Creates constraints and indexes in parallel for faster
+        initialization. A containerized DBMS can still be completing
+        internal startup after accepting connections; constraint
+        creation is retried a bounded number of times for that window.
 
         Raises:
             RuntimeError: If critical schema initialization fails
+                after retries
         """
         self.log.info("initializing_schema")
 
+        last_error: RuntimeError | None = None
+        for attempt in range(_MAX_RETRY_ATTEMPTS):
+            try:
+                await self._run_schema_statements()
+                return
+            except RuntimeError as e:
+                last_error = e
+                self.log.warning(
+                    "schema_init_retry",
+                    attempt=attempt + 1,
+                    max_attempts=_MAX_RETRY_ATTEMPTS,
+                    error=str(e),
+                )
+                await asyncio.sleep(_INITIAL_RETRY_DELAY * (2 ** attempt))
+
+        self.log.error(
+            "schema_initialization_failed_permanently",
+            attempts=_MAX_RETRY_ATTEMPTS,
+        )
+        raise last_error if last_error else RuntimeError("schema init failed")
+
+    async def _run_schema_statements(self) -> None:
+        """Execute all schema DDL once (constraints must all succeed)."""
         constraint_stmts = GraphSchema.get_constraint_creation_statements()
         index_stmts = GraphSchema.get_index_creation_statements()
 
