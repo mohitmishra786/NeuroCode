@@ -6,6 +6,7 @@ Requires Python 3.11+.
 """
 
 import asyncio
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -20,6 +21,10 @@ from api.middleware.request_id import RequestIDMiddleware
 from graph_db.neo4j_client import Neo4jClient
 from utils.config import get_settings
 from utils.logger import configure_logging, get_logger
+
+# Bounded startup retry window for the Neo4j connection: Docker Compose and
+# CI containers need tens of seconds before Bolt accepts handshakes.
+NEO4J_STARTUP_RETRY_SECONDS = 90.0
 
 # Initialize logging
 configure_logging()
@@ -41,15 +46,25 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         environment=settings.environment,
     )
 
-    # Initialize Neo4j client
+    # Initialize Neo4j client. Containers (Compose, CI) commonly need tens
+    # of seconds before Bolt accepts handshakes; retry for a bounded
+    # window instead of degrading on the first failure.
     neo4j_client = Neo4jClient()
+    connected = False
     try:
-        connected = await neo4j_client.connect(timeout=10.0)
+        connection_deadline = time.monotonic() + NEO4J_STARTUP_RETRY_SECONDS
+        while True:
+            connected = await neo4j_client.connect(timeout=10.0)
+            if connected or time.monotonic() >= connection_deadline:
+                break
+            logger.info("neo4j_not_ready_retrying")
+            await asyncio.sleep(2.0)
         if connected:
             await neo4j_client.initialize_schema()
             set_neo4j_client(neo4j_client)
         else:
             logger.warning("neo4j_connection_failed_or_incomplete")
+            await neo4j_client.close()
             set_neo4j_client(None)
     except Exception as e:
         logger.error("neo4j_initialization_failed", error=str(e))

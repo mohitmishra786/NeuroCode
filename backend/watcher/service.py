@@ -68,7 +68,13 @@ class WatchService(LoggerMixin):
         self.log.info("watcher_started", root=key)
 
     async def start_all_indexed(self, client: Neo4jClient) -> None:
-        """Resume watchers for every project recorded in the database."""
+        """Resume watchers for every project recorded in the database.
+
+        Files that changed while the application was down produce no
+        filesystem event, so each project is also scanned against its
+        persisted baseline; differences flow through the normal
+        incremental pipeline (and broadcast once committed).
+        """
         try:
             projects = await client.list_projects()
         except Exception as e:
@@ -76,9 +82,61 @@ class WatchService(LoggerMixin):
             return
         for project in projects:
             root = Path(project.get("root_path", ""))
-            if root.is_dir():
-                await self.ensure_watching(root)
+            if not root.is_dir():
+                continue
+            await self.ensure_watching(root)
         self.log.info("watchers_resumed", count=len(self._watchers))
+
+        # Catch up on changes that happened while the process was down.
+        from api.routes.graph import apply_file_changes
+
+        for project in projects:
+            root = Path(project.get("root_path", ""))
+            project_key = str(project.get("id", ""))
+            if not root.is_dir() or not project_key:
+                continue
+            try:
+                changed = await self._scan_project_changes(
+                    client, root, project_key
+                )
+            except Exception as e:
+                self.log.warning(
+                    "startup_scan_failed", project=project_key, error=str(e)
+                )
+                continue
+            if not changed:
+                continue
+            self.log.info(
+                "startup_scan_found_changes", project=project_key, count=len(changed)
+            )
+            try:
+                await apply_file_changes(changed, client)
+            except Exception as e:
+                self.log.error(
+                    "startup_catchup_failed", project=project_key, error=str(e)
+                )
+
+    async def _scan_project_changes(
+        self, client: Neo4jClient, root: Path, project_key: str
+    ) -> list[Path]:
+        """Files whose on-disk content no longer matches the baseline."""
+        import hashlib
+
+        baselines = await client.get_module_baselines(project_key)
+        changed: list[Path] = []
+        for entry in baselines:
+            rel = str(entry["id"]).removeprefix(f"{project_key}::")
+            path = root / rel
+            if not path.exists():
+                changed.append(path)
+                continue
+            try:
+                content = path.read_bytes()
+            except OSError:
+                continue
+            if hashlib.sha256(content).hexdigest() != (entry.get("content_hash") or ""):
+                changed.append(path)
+        return changed
 
     def stop_all(self) -> None:
         """Flush and stop every watcher (application shutdown)."""

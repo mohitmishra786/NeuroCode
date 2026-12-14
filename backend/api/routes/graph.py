@@ -421,6 +421,7 @@ async def expand_node(
                 qualified_name=c.get("qualified_name"),
                 line_number=c.get("line_number"),
                 docstring=c.get("docstring"),
+                child_count=c.get("child_count", 0),
                 is_async=c.get("is_async"),
                 complexity=c.get("complexity"),
             )

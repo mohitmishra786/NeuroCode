@@ -232,6 +232,50 @@ class TestIncrementalLifecycle:
         )
         assert sorted(parsed) == ["alpha.py", "gamma.py"]  # beta.py untouched
 
+    async def test_missed_changes_recovered_on_startup_scan(
+        self, client: Neo4jClient, tmp_path: Path
+    ) -> None:
+        """Files changed while the process was down are caught at startup."""
+        from watcher.service import get_watch_service
+
+        root = tmp_path / "repo"
+        _make_fixture_project(root)
+        await graph.parse_codebase(
+            graph.ParseRequest(path=str(root), project="startupscan"),
+            BackgroundTasks(),
+            client,
+        )
+
+        # A change happens while no watcher/update is running (as if the
+        # application were down).
+        (root / "gamma.py").write_text(
+            "def helper() -> str:\n    return 'offline'\n\n\n"
+            "def offline_fn() -> int:\n    return 2\n"
+        )
+
+        revisions_before = {
+            p["id"]: p["revision"] for p in await client.list_projects()
+        }
+        nodes_before, _ = await _snapshot(client)
+        assert not any(
+            n[0] == "startupscan::gamma.py::offline_fn" for n in nodes_before
+        )
+
+        # The application starts: the startup scan catches the difference.
+        service = get_watch_service()
+        await service.start_all_indexed(client)
+        service.stop_all()
+
+        revisions_after = {
+            p["id"]: p["revision"] for p in await client.list_projects()
+        }
+        nodes_after, _ = await _snapshot(client)
+        assert revisions_after["startupscan"] > revisions_before["startupscan"]
+        assert any(
+            n[0] == "startupscan::gamma.py::offline_fn" for n in nodes_after
+        )
+
+
 class TestWatcherIntegration:
     async def test_file_changes_flow_through_watcher(
         self,
