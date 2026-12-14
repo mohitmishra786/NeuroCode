@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from api.dependencies import require_neo4j_client
 from api.path_security import validate_parse_directory
-from graph_db.ingest import IncompleteIngestionError, store_project_index
+from graph_db.ingest import IncompleteIngestionError, is_package_dir, store_project_index
 from graph_db.neo4j_client import Neo4jClient
 from merkle.change_detector import ChangeDetector, ChangeSet
 from merkle.hash_calculator import HashCalculator
@@ -1062,8 +1062,10 @@ async def _apply_updates(
 
     # 5. Commit atomically; the revision only advances on success.
     #    Bounded package reconciliation: ancestor directories of the
-    #    changed files may have been renamed or removed; prune the stored
-    #    package nodes whose directories no longer exist.
+    #    changed files may have been renamed, removed, or lost/gained
+    #    their __init__.py; prune stored package nodes that are no longer
+    #    packages (a directory is a package only while it contains
+    #    __init__.py).
     stale_package_ids: list[str] = []
     if changed_rels:
         candidate_dirs: set[Path] = set()
@@ -1077,7 +1079,7 @@ async def _apply_updates(
             stored_package_ids = await client.list_package_ids(project_key)
             for package_id in stored_package_ids:
                 package_dir = root / package_id.removeprefix(f"{project_key}::")
-                if package_dir in candidate_dirs and not package_dir.is_dir():
+                if package_dir in candidate_dirs and not is_package_dir(package_dir):
                     stale_package_ids.append(package_id)
 
     async with client.graph_update():

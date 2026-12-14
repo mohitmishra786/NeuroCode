@@ -70,6 +70,16 @@ class IngestStats:
     notes: list[str] = field(default_factory=list)
 
 
+def is_package_dir(directory: Path) -> bool:
+    """A directory is a package only while it contains __init__.py.
+
+    Namespace packages (PEP 420) are not modeled: removing a directory's
+    initializer demotes its modules to plain root modules, matching what
+    a clean index of the same tree produces.
+    """
+    return directory.is_dir() and (directory / "__init__.py").exists()
+
+
 def module_symbol_ids(module: ModuleInfo) -> list[str]:
     """All symbol node IDs defined under a module (recursive)."""
 
@@ -162,7 +172,7 @@ async def store_project_index(
     obsolete_packages = sorted(
         package_id
         for package_id in old_package_ids - new_package_ids
-        if not (root_dir / package_id.removeprefix(prefix)).exists()
+        if not is_package_dir(root_dir / package_id.removeprefix(prefix))
     )
     obsolete_edges = sorted(old_edges - new_edges)
 
