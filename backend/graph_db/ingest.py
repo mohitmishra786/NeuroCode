@@ -203,12 +203,12 @@ async def store_project_index(
         hasher.hash_tree(module)
 
     # --- current stored state ------------------------------------------
-    old_module_ids = set(await client.list_module_ids(project.id))
-    old_package_ids = set(await client.list_package_ids(project.id))
-    old_edges = set(await client.list_project_edges(project.id))
     old_baselines = {
         entry["id"]: entry for entry in await client.get_module_baselines(project.id)
     }
+    old_module_ids = set(old_baselines.keys())
+    old_package_ids = set(await client.list_package_ids(project.id))
+    old_edges = set(await client.list_project_edges(project.id))
     old_revision_raw = await client.get_project_revision(project.id)
     old_revision = old_revision_raw if isinstance(old_revision_raw, int) else 0
 

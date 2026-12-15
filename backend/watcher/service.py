@@ -160,24 +160,34 @@ class WatchService(LoggerMixin):
         """Files whose on-disk content no longer matches the baseline."""
         import hashlib
 
-        baselines = await client.get_module_baselines(project_key)
-        changed: list[Path] = []
-        for entry in baselines:
-            rel = str(entry["id"]).removeprefix(f"{project_key}::")
-            path = root / rel
-            if not path.exists():
-                changed.append(path)
-                continue
-            try:
-                content = path.read_bytes()
-            except OSError:
-                # Transient read failure during startup scan: include the path
-                # so incremental catch-up can detect/retry recovery safely.
-                changed.append(path)
-                continue
-            if hashlib.sha256(content).hexdigest() != (entry.get("content_hash") or ""):
-                changed.append(path)
-        return changed
+        fast_loader = getattr(client, "get_module_content_hashes", None)
+        if callable(fast_loader):
+            baselines = await fast_loader(project_key)
+        else:
+            baselines = await client.get_module_baselines(project_key)
+
+        prefix = f"{project_key}::"
+
+        def _diff_disk() -> list[Path]:
+            changed: list[Path] = []
+            for entry in baselines:
+                rel = str(entry["id"]).removeprefix(prefix)
+                path = root / rel
+                if not path.exists():
+                    changed.append(path)
+                    continue
+                try:
+                    content = path.read_bytes()
+                except OSError:
+                    # Transient read failure during startup scan: include the path
+                    # so incremental catch-up can detect/retry recovery safely.
+                    changed.append(path)
+                    continue
+                if hashlib.sha256(content).hexdigest() != (entry.get("content_hash") or ""):
+                    changed.append(path)
+            return changed
+
+        return await asyncio.to_thread(_diff_disk)
 
     def stop_all(self) -> None:
         """Flush and stop every watcher and cancel pending retries (shutdown)."""

@@ -838,6 +838,58 @@ class Neo4jClient(LoggerMixin):
             for r in results
         ]
 
+    async def get_module_baselines_by_ids(
+        self, project_key: str, module_ids: list[str]
+    ) -> list[dict[str, Any]]:
+        """Load persisted baselines only for the given module IDs (O(|batch|) seek)."""
+        if not module_ids:
+            return []
+        prefix = f"{project_key}::"
+        scoped_ids = [mid for mid in module_ids if mid.startswith(prefix)]
+        if not scoped_ids:
+            return []
+        query = """
+        UNWIND $module_ids AS mid
+        MATCH (m:Module {id: mid})
+        OPTIONAL MATCH (m)-[:CONTAINS*1..4]->(s)
+        WHERE s.hash IS NOT NULL AND s.qualified_name IS NOT NULL
+        WITH m, collect(DISTINCT [s.qualified_name, s.hash]) as symbol_pairs
+        RETURN m.id as id,
+               m.path as path,
+               m.content_hash as content_hash,
+               m.hash as hash,
+               symbol_pairs
+        ORDER BY m.id
+        """
+        results = await self.execute_query(query, {"module_ids": scoped_ids})
+        return [
+            {
+                "id": r["id"],
+                "path": r["path"],
+                "content_hash": r.get("content_hash") or "",
+                "hash": r.get("hash") or "",
+                "symbol_hashes": {
+                    pair[0]: pair[1] for pair in r.get("symbol_pairs") or []
+                },
+            }
+            for r in results
+        ]
+
+    async def get_module_content_hashes(self, project_key: str) -> list[dict[str, str]]:
+        """Load only (id, content_hash) per module for fast startup catch-up scans."""
+        prefix = f"{project_key}::"
+        query = """
+        MATCH (m:Module)
+        WHERE m.id STARTS WITH $prefix
+        RETURN m.id as id, coalesce(m.content_hash, '') as content_hash
+        ORDER BY m.id
+        """
+        results = await self.execute_query(query, {"prefix": prefix})
+        return [
+            {"id": r["id"], "content_hash": r["content_hash"] or ""}
+            for r in results
+        ]
+
     async def get_importers(
         self, project_key: str, module_ids: list[str], package_ids: list[str]
     ) -> list[str]:
@@ -1016,13 +1068,43 @@ class Neo4jClient(LoggerMixin):
 
     async def list_project_edges(self, project_key: str) -> list[tuple[str, str, str]]:
         """All stored relationships with both endpoints in the project."""
-        results = await self.execute_query(
-            "MATCH (a)-[r]->(b) "
-            "WHERE a.id STARTS WITH $prefix AND b.id STARTS WITH $prefix "
-            "RETURN a.id as source, b.id as target, type(r) as rel_type",
-            {"prefix": f"{project_key}::"},
-        )
-        return [(r["source"], r["target"], r["rel_type"]) for r in results]
+        prefix = f"{project_key}::"
+        # Collect per label so Bolt transfers 5 batched frames instead of N*10^5 records.
+        query = """
+        CALL {
+            WITH $prefix AS prefix
+            MATCH (a:Module)-[r]->(b)
+            WHERE a.id STARTS WITH prefix AND b.id STARTS WITH prefix
+            RETURN collect([a.id, b.id, type(r)]) AS edges
+            UNION ALL
+            WITH $prefix AS prefix
+            MATCH (a:Function)-[r]->(b)
+            WHERE a.id STARTS WITH prefix AND b.id STARTS WITH prefix
+            RETURN collect([a.id, b.id, type(r)]) AS edges
+            UNION ALL
+            WITH $prefix AS prefix
+            MATCH (a:Class)-[r]->(b)
+            WHERE a.id STARTS WITH prefix AND b.id STARTS WITH prefix
+            RETURN collect([a.id, b.id, type(r)]) AS edges
+            UNION ALL
+            WITH $prefix AS prefix
+            MATCH (a:Package)-[r]->(b)
+            WHERE a.id STARTS WITH prefix AND b.id STARTS WITH prefix
+            RETURN collect([a.id, b.id, type(r)]) AS edges
+            UNION ALL
+            WITH $prefix AS prefix
+            MATCH (a:Variable)-[r]->(b)
+            WHERE a.id STARTS WITH prefix AND b.id STARTS WITH prefix
+            RETURN collect([a.id, b.id, type(r)]) AS edges
+        }
+        RETURN edges
+        """
+        results = await self.execute_query(query, {"prefix": prefix})
+        return [
+            (edge[0], edge[1], edge[2])
+            for row in results
+            for edge in (row.get("edges") or [])
+        ]
 
     async def delete_modules_by_ids(self, module_ids: list[str]) -> int:
         """DETACH-delete modules, their symbol subtrees and relationships."""
@@ -1958,7 +2040,7 @@ class Neo4jClient(LoggerMixin):
 
     async def get_node_by_id(self, node_id: str) -> dict[str, Any] | None:
         """
-        Get a node by its ID.
+        Get a node by its ID via unique label-indexed lookup.
 
         Args:
             node_id: ID of the node
@@ -1967,8 +2049,27 @@ class Neo4jClient(LoggerMixin):
             Node data or None if not found
         """
         query = """
-        MATCH (n {id: $node_id})
-        WITH n, labels(n) as labels
+        CALL {
+            WITH $node_id AS nid
+            MATCH (n:Module {id: nid}) RETURN n, labels(n) as labels
+            UNION ALL
+            WITH $node_id AS nid
+            MATCH (n:Function {id: nid}) RETURN n, labels(n) as labels
+            UNION ALL
+            WITH $node_id AS nid
+            MATCH (n:Class {id: nid}) RETURN n, labels(n) as labels
+            UNION ALL
+            WITH $node_id AS nid
+            MATCH (n:Variable {id: nid}) RETURN n, labels(n) as labels
+            UNION ALL
+            WITH $node_id AS nid
+            MATCH (n:Package {id: nid}) RETURN n, labels(n) as labels
+            UNION ALL
+            WITH $node_id AS nid
+            MATCH (n:Project {id: nid}) RETURN n, labels(n) as labels
+        }
+        WITH n, labels
+        LIMIT 1
         OPTIONAL MATCH (n)-[:CONTAINS]->(child)
         WITH n, labels, count(child) as child_count
         RETURN n as node,
@@ -2360,7 +2461,25 @@ class Neo4jClient(LoggerMixin):
     async def get_impact_node(self, node_id: str) -> dict[str, Any] | None:
         """Fetch basic node metadata needed for impact analysis validation."""
         query = """
-        MATCH (n {id: $node_id})
+        CALL {
+            WITH $node_id AS nid
+            MATCH (n:Function {id: nid}) RETURN n
+            UNION ALL
+            WITH $node_id AS nid
+            MATCH (n:Class {id: nid}) RETURN n
+            UNION ALL
+            WITH $node_id AS nid
+            MATCH (n:Module {id: nid}) RETURN n
+            UNION ALL
+            WITH $node_id AS nid
+            MATCH (n:Variable {id: nid}) RETURN n
+            UNION ALL
+            WITH $node_id AS nid
+            MATCH (n:Package {id: nid}) RETURN n
+            UNION ALL
+            WITH $node_id AS nid
+            MATCH (n:Project {id: nid}) RETURN n
+        }
         RETURN n.id AS id,
                n.name AS name,
                labels(n) AS labels,

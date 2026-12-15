@@ -1190,6 +1190,7 @@ async def _apply_updates(
     Applies one project's batch. Returns:
         Tuple of (update response, affected canonical module IDs)
     """
+    resolved_paths: list[Path] = []
     for path in paths:
         try:
             resolved = path.resolve()
@@ -1203,10 +1204,19 @@ async def _apply_updates(
             raise HTTPException(
                 status_code=400, detail=f"Path outside the indexed project: {path}"
             )
+        resolved_paths.append(resolved)
+    unique_paths = sorted(set(resolved_paths))
     project_parser = ProjectParser(root, project_key=project_key)
 
-    # 1. Load the persisted baseline (survives restarts and CLI ingestion).
-    baselines = await client.get_module_baselines(project_key)
+    # 1. Load only baselines for the requested files (O(|batch|) seek vs full scan).
+    candidate_ids = [
+        f"{project_key}::{p.relative_to(root).as_posix()}" for p in unique_paths
+    ]
+    scoped_loader = getattr(client, "get_module_baselines_by_ids", None)
+    if callable(scoped_loader):
+        baselines = await scoped_loader(project_key, candidate_ids)
+    else:
+        baselines = await client.get_module_baselines(project_key)
     base_by_rel = {
         entry["id"].removeprefix(f"{project_key}::"): entry for entry in baselines
     }
@@ -1219,21 +1229,8 @@ async def _apply_updates(
     failed_paths: list[str] = []
 
     # 2. Classify each path against the baseline (parses only changed files).
-    for path in sorted(set(paths)):
-        # Resolve symlinks (e.g. macOS /var -> /private/var) so the
-        # containment check against the stored root is reliable.
-        try:
-            path = path.resolve()
-        except OSError as e:
-            logger.warning("update_path_resolve_failed", path=str(path), error=str(e))
-            failed_paths.append(str(path))
-            continue
-        try:
-            rel = path.relative_to(root).as_posix()
-        except ValueError:
-            raise HTTPException(
-                status_code=400, detail=f"Path outside the indexed project: {path}"
-            )
+    for path in unique_paths:
+        rel = path.relative_to(root).as_posix()
         base = base_by_rel.get(rel)
 
         try:

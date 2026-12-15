@@ -150,3 +150,35 @@ async def test_bulk_writes_and_deletes_use_batched_label_indexed_queries() -> No
         assert "MATCH (source:" in q or "MATCH (a:" in q
         assert "MATCH (target:" in q or "->(b:" in q
         assert "MATCH (source {id:" not in q
+
+
+@pytest.mark.asyncio
+async def test_point_lookups_and_incremental_queries_use_indexed_labels() -> None:
+    """Point lookups, baseline slicing, and project edge scans must stay label-indexed."""
+    client = Neo4jClient()
+    seen_queries: list[str] = []
+
+    async def spy_execute_query(
+        query: str,
+        parameters: dict[str, Any] | None = None,
+        retries: int = 3,
+        timeout: float | None = None,
+    ) -> list[dict[str, Any]]:
+        del parameters, retries, timeout
+        seen_queries.append(query)
+        return []
+
+    client.execute_query = AsyncMock(side_effect=spy_execute_query)  # type: ignore[method-assign]
+
+    await client.get_node_by_id("p::app.py::fn")
+    await client.get_impact_node("p::app.py::fn")
+    await client.get_module_baselines_by_ids("p", ["p::app.py"])
+    await client.get_module_content_hashes("p")
+    await client.list_project_edges("p")
+
+    assert len(seen_queries) == 5
+    for q in seen_queries:
+        assert "MATCH (n {id:" not in q
+        assert "MATCH (a)-[r]->(b)" not in q
+    assert "UNWIND $module_ids" in seen_queries[2]
+    assert "CONTAINS*1..4" not in seen_queries[3]
