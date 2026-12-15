@@ -16,6 +16,7 @@ from parser.project_parser import ProjectParser
 from tests.git_fixture import (
     build_comparison_repo,
     capture_repo_state,
+    run_git,
 )
 from utils.config import get_settings
 
@@ -311,3 +312,194 @@ async def test_identical_graphs_reversal_symmetry_and_parity(
         assert len(modules) == f2_snap.endpoint.file_count
         assert all(m.id.startswith("cmp::") for m in modules)
         assert all(str(clean_dir) not in r.source_id for r in rels)
+
+
+def _init_temp_git_repo(repo: Path) -> None:
+    repo.mkdir(parents=True, exist_ok=True)
+    run_git(repo, ["init", "-b", "main"])
+    run_git(repo, ["config", "user.name", "NeuroCode Test"])
+    run_git(repo, ["config", "user.email", "test@neurocode.local"])
+    run_git(repo, ["config", "commit.gpgsign", "false"])
+
+
+def _commit_single_file(repo: Path, rel_path: str, content: str, message: str) -> str:
+    file_path = repo / rel_path
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+    file_path.write_text(content, encoding="utf-8")
+    run_git(repo, ["add", rel_path])
+    run_git(repo, ["commit", "-m", message])
+    return run_git(repo, ["rev-parse", "HEAD"]).stdout.decode("utf-8").strip()
+
+
+@pytest.mark.parametrize("caller_count", [99, 100, 101, 125, 505])
+async def test_high_degree_impact_counts_and_evidence_not_undercounted(
+    caller_count: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """99, 100, 101, 125, and >500 callers must yield exact summary counts and full retained lists."""
+
+    def contents(value: int) -> str:
+        return f"def core():\n    return {value}\n" + "".join(
+            f"def test_{j:03}():\n    return core()\n" for j in range(caller_count)
+        )
+
+    repo = tmp_path / f"repo_{caller_count}"
+    _init_temp_git_repo(repo)
+    sha1 = _commit_single_file(repo, "test_core.py", contents(1), "commit 1")
+    sha2 = _commit_single_file(repo, "test_core.py", contents(2), "commit 2")
+
+    _allow(monkeypatch, tmp_path)
+    client = _FakeNeo4jClient({"cmp": (repo, 1)})
+    base_s, target_s = await read_two_snapshots(
+        client,  # type: ignore[arg-type]
+        project_key="cmp",
+        mode="commits",
+        base_selector=sha1,
+        target_selector=sha2,
+    )
+    diff = await compare_snapshots(base_s, target_s, mode="commits", live_revision=1)
+
+    assert diff.truncated is False
+    assert diff.partial is False
+    assert diff.summary.partial is False
+    assert diff.summary.impacted_base_count == caller_count
+    assert diff.summary.impacted_target_count == caller_count
+    assert diff.summary.affected_tests_base_count == caller_count
+    assert diff.summary.affected_tests_target_count == caller_count
+
+    expected_ids = [f"cmp::test_core.py::test_{j:03}" for j in range(caller_count)]
+    by_side = {(r.subject_id, r.side): r for r in diff.impact_results}
+    for side in ("base", "target"):
+        subj = by_side[("cmp::test_core.py::core", side)]
+        assert subj.total_incoming == caller_count
+        assert subj.total_affected_tests == caller_count
+        assert subj.truncated is False
+        assert subj.partial is False
+        assert [item.id for item in subj.incoming] == expected_ids
+        assert [item.id for item in subj.affected_tests] == expected_ids
+        assert all(item.side == side for item in subj.incoming)
+        assert subj.incoming[-1].id == f"cmp::test_core.py::test_{caller_count - 1:03}"
+
+
+async def test_overlapping_subjects_high_outgoing_empty_and_real_traversal_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify exact union without double-counting, high outgoing, empty impact, and real 2000-node cap."""
+    _allow(monkeypatch, tmp_path)
+
+    # 1. Overlapping subjects: 80 only-A + 80 only-B + 45 both = 205 unique callers (125 each)
+    def overlap_contents(value: int) -> str:
+        lines = [
+            f"def core_a():\n    return {value}\n",
+            f"def core_b():\n    return {value + 10}\n",
+        ]
+        lines.extend(f"def test_a_{i:03}():\n    return core_a()\n" for i in range(80))
+        lines.extend(f"def test_b_{i:03}():\n    return core_b()\n" for i in range(80))
+        lines.extend(
+            f"def test_both_{i:03}():\n    return core_a() + core_b()\n" for i in range(45)
+        )
+        return "".join(lines)
+
+    overlap_repo = tmp_path / "overlap"
+    _init_temp_git_repo(overlap_repo)
+    o_sha1 = _commit_single_file(overlap_repo, "test_overlap.py", overlap_contents(1), "c1")
+    o_sha2 = _commit_single_file(overlap_repo, "test_overlap.py", overlap_contents(2), "c2")
+    o_client = _FakeNeo4jClient({"cmp": (overlap_repo, 1)})
+    ob, ot = await read_two_snapshots(
+        o_client,  # type: ignore[arg-type]
+        project_key="cmp",
+        mode="commits",
+        base_selector=o_sha1,
+        target_selector=o_sha2,
+    )
+    o_diff = await compare_snapshots(ob, ot, mode="commits", live_revision=1)
+    assert o_diff.summary.impacted_base_count == 205
+    assert o_diff.summary.impacted_target_count == 205
+    assert o_diff.summary.affected_tests_base_count == 205
+    assert o_diff.summary.affected_tests_target_count == 205
+    o_by_side = {(r.subject_id, r.side): r for r in o_diff.impact_results}
+    assert o_by_side[("cmp::test_overlap.py::core_a", "base")].total_incoming == 125
+    assert o_by_side[("cmp::test_overlap.py::core_b", "base")].total_incoming == 125
+
+    # 2. High outgoing degree (130 callees) + empty isolated symbol
+    def outgoing_contents(value: int) -> str:
+        helpers = "".join(f"def helper_{i:03}():\n    return {i}\n" for i in range(130))
+        calls = " + ".join(f"helper_{i:03}()" for i in range(130))
+        dispatcher = f"def dispatcher():\n    return {value} + {calls}\n"
+        isolated = f"def isolated():\n    return {value}\n"
+        return helpers + dispatcher + isolated
+
+    out_repo = tmp_path / "outgoing"
+    _init_temp_git_repo(out_repo)
+    out_sha1 = _commit_single_file(out_repo, "fanout.py", outgoing_contents(1), "c1")
+    out_sha2 = _commit_single_file(out_repo, "fanout.py", outgoing_contents(2), "c2")
+    out_client = _FakeNeo4jClient({"cmp": (out_repo, 1)})
+    out_b, out_t = await read_two_snapshots(
+        out_client,  # type: ignore[arg-type]
+        project_key="cmp",
+        mode="commits",
+        base_selector=out_sha1,
+        target_selector=out_sha2,
+    )
+    out_diff = await compare_snapshots(out_b, out_t, mode="commits", live_revision=1)
+    assert out_diff.truncated is False
+    assert out_diff.partial is False
+    assert out_diff.summary.impacted_base_count == 0
+    assert out_diff.summary.impacted_target_count == 0
+    out_by_side = {(r.subject_id, r.side): r for r in out_diff.impact_results}
+    disp_base = out_by_side[("cmp::fanout.py::dispatcher", "base")]
+    assert disp_base.total_incoming == 0
+    assert disp_base.total_outgoing == 130
+    assert len(disp_base.outgoing) == 130
+    assert disp_base.outgoing[-1].id == "cmp::fanout.py::helper_129"
+    iso_base = out_by_side[("cmp::fanout.py::isolated", "base")]
+    assert iso_base.total_incoming == 0
+    assert iso_base.total_outgoing == 0
+    assert iso_base.total_affected_tests == 0
+
+    # 3. Real traversal cap (> 2000 nodes) sets truncated + partial accurately
+    cap_repo = tmp_path / "cap"
+    _init_temp_git_repo(cap_repo)
+
+    def write_cap_files(value: int) -> None:
+        (cap_repo / "core.py").write_text(
+            f"def core():\n    return {value}\n", encoding="utf-8"
+        )
+        for p_idx in range(21):
+            body = "from core import core\n" + "".join(
+                f"def test_p{p_idx:02}_{i:03}():\n    return core()\n" for i in range(100)
+            )
+            (cap_repo / f"test_part_{p_idx:02}.py").write_text(body, encoding="utf-8")
+
+    write_cap_files(1)
+    run_git(cap_repo, ["add", "-A"])
+    run_git(cap_repo, ["commit", "-m", "cap 1"])
+    cap_sha1 = run_git(cap_repo, ["rev-parse", "HEAD"]).stdout.decode("utf-8").strip()
+
+    write_cap_files(2)
+    run_git(cap_repo, ["add", "-A"])
+    run_git(cap_repo, ["commit", "-m", "cap 2"])
+    cap_sha2 = run_git(cap_repo, ["rev-parse", "HEAD"]).stdout.decode("utf-8").strip()
+
+    cap_client = _FakeNeo4jClient({"cmp": (cap_repo, 1)})
+    cb, ct = await read_two_snapshots(
+        cap_client,  # type: ignore[arg-type]
+        project_key="cmp",
+        mode="commits",
+        base_selector=cap_sha1,
+        target_selector=cap_sha2,
+    )
+    cap_diff = await compare_snapshots(cb, ct, mode="commits", live_revision=1)
+    assert cap_diff.truncated is True
+    assert cap_diff.partial is True
+    assert cap_diff.summary.partial is True
+    assert cap_diff.summary.impact_partial_base is True
+    assert cap_diff.summary.impact_partial_target is True
+    assert cap_diff.summary.impacted_base_count == 1999
+    assert cap_diff.summary.impacted_target_count == 1999
+    cap_by_side = {(r.subject_id, r.side): r for r in cap_diff.impact_results}
+    for side in ("base", "target"):
+        subj = cap_by_side[("cmp::core.py::core", side)]
+        assert subj.truncated is True
+        assert subj.partial is True
+        assert subj.total_incoming == 1999
+        assert len(subj.incoming) == 1999

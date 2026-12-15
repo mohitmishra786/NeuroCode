@@ -171,6 +171,7 @@ export function GitComparePanel() {
     const staleMessage = useGitCompareStore((s) => s.staleMessage);
     const offset = useGitCompareStore((s) => s.offset);
     const limit = useGitCompareStore((s) => s.limit);
+    const evidenceOffset = useGitCompareStore((s) => s.evidenceOffset);
 
     const closePanel = useGitCompareStore((s) => s.closePanel);
     const selectProject = useGitCompareStore((s) => s.selectProject);
@@ -513,11 +514,11 @@ export function GitComparePanel() {
                         </div>
                     </div>
 
-                    {result.truncated && (
+                    {(result.partial || result.truncated) && (
                         <div className="impact-banner impact-banner-warning" role="status">
                             <p>
-                                Traversal bounds reached; some transitive dependents or deeper impact
-                                paths may be omitted.
+                                <strong>Partial results:</strong> Traversal bounds reached; totals and
+                                evidence omit nodes beyond the traversal cap.
                             </p>
                         </div>
                     )}
@@ -550,8 +551,17 @@ export function GitComparePanel() {
                         <div className="git-stat">
                             <span className="git-stat-val">
                                 {result.summary.impacted_base_count} / {result.summary.impacted_target_count}
+                                {(result.partial || result.summary.partial) && ' (partial)'}
                             </span>
                             <span className="git-stat-lbl">Base / Target impact</span>
+                        </div>
+                        <div className="git-stat">
+                            <span className="git-stat-val">
+                                {result.summary.affected_tests_base_count} /{' '}
+                                {result.summary.affected_tests_target_count}
+                                {(result.partial || result.summary.partial) && ' (partial)'}
+                            </span>
+                            <span className="git-stat-lbl">Base / Target tests</span>
                         </div>
                     </div>
 
@@ -779,6 +789,40 @@ export function GitComparePanel() {
                                         </span>
                                     </div>
                                     <p className="impact-disclaimer">{result.disclaimer}</p>
+                                    {(evidenceOffset > 0 || result.has_more_impact_evidence) && (
+                                        <div className="git-pagination" aria-label="Impact evidence pagination">
+                                            <button
+                                                type="button"
+                                                disabled={evidenceOffset === 0 || isLoadingCompare}
+                                                onClick={() =>
+                                                    void runComparison({
+                                                        evidenceOffset: Math.max(
+                                                            0,
+                                                            evidenceOffset - result.evidence_limit,
+                                                        ),
+                                                    })
+                                                }
+                                            >
+                                                Previous impact evidence
+                                            </button>
+                                            <span>
+                                                Evidence {evidenceOffset + 1}–
+                                                {evidenceOffset + result.evidence_limit}
+                                            </span>
+                                            <button
+                                                type="button"
+                                                disabled={!result.has_more_impact_evidence || isLoadingCompare}
+                                                onClick={() =>
+                                                    void runComparison({
+                                                        evidenceOffset:
+                                                            evidenceOffset + result.evidence_limit,
+                                                    })
+                                                }
+                                            >
+                                                Next impact evidence
+                                            </button>
+                                        </div>
+                                    )}
                                     <ul className="git-list">
                                         {result.impact_results.map((evalItem) => (
                                             <li
@@ -805,29 +849,72 @@ export function GitComparePanel() {
                                                     <span className="git-side-pill" data-side={evalItem.side}>
                                                         {evalItem.side === 'base' ? 'Base Graph' : 'Target Graph'}
                                                     </span>
+                                                    {(evalItem.partial || evalItem.truncated) && (
+                                                        <span className="git-evidence-pill">Partial</span>
+                                                    )}
                                                 </div>
                                                 {evalItem.incoming.length > 0 && (
-                                                    <ul className="git-impact-sublist">
-                                                        {evalItem.incoming.map((inc) => (
-                                                            <SideImpactRow
-                                                                key={`${evalItem.side}-${evalItem.subject_id}-in-${inc.id}`}
-                                                                item={inc}
-                                                                onOpenSource={(nodeId, side) =>
-                                                                    void openBoundSource({
-                                                                        side,
-                                                                        baseNodeId: side === 'base' ? nodeId : null,
-                                                                        targetNodeId: side === 'target' ? nodeId : null,
-                                                                        canSwitchSide: false,
-                                                                    })
-                                                                }
-                                                            />
-                                                        ))}
-                                                    </ul>
+                                                    <div className="git-tests-block">
+                                                        <span className="git-tests-label">
+                                                            Incoming dependents (
+                                                            {evalItem.total_incoming > evalItem.incoming.length
+                                                                ? `${evidenceOffset + 1}–${evidenceOffset + evalItem.incoming.length} of ${evalItem.total_incoming}`
+                                                                : evalItem.total_incoming}
+                                                            ):
+                                                        </span>
+                                                        <ul className="git-impact-sublist">
+                                                            {evalItem.incoming.map((inc) => (
+                                                                <SideImpactRow
+                                                                    key={`${evalItem.side}-${evalItem.subject_id}-in-${inc.id}`}
+                                                                    item={inc}
+                                                                    onOpenSource={(nodeId, side) =>
+                                                                        void openBoundSource({
+                                                                            side,
+                                                                            baseNodeId: side === 'base' ? nodeId : null,
+                                                                            targetNodeId: side === 'target' ? nodeId : null,
+                                                                            canSwitchSide: false,
+                                                                        })
+                                                                    }
+                                                                />
+                                                            ))}
+                                                        </ul>
+                                                    </div>
+                                                )}
+                                                {evalItem.outgoing.length > 0 && (
+                                                    <div className="git-tests-block">
+                                                        <span className="git-tests-label">
+                                                            Outgoing dependencies (
+                                                            {evalItem.total_outgoing > evalItem.outgoing.length
+                                                                ? `${evidenceOffset + 1}–${evidenceOffset + evalItem.outgoing.length} of ${evalItem.total_outgoing}`
+                                                                : evalItem.total_outgoing}
+                                                            ):
+                                                        </span>
+                                                        <ul className="git-impact-sublist">
+                                                            {evalItem.outgoing.map((outItem) => (
+                                                                <SideImpactRow
+                                                                    key={`${evalItem.side}-${evalItem.subject_id}-out-${outItem.id}`}
+                                                                    item={outItem}
+                                                                    onOpenSource={(nodeId, side) =>
+                                                                        void openBoundSource({
+                                                                            side,
+                                                                            baseNodeId: side === 'base' ? nodeId : null,
+                                                                            targetNodeId: side === 'target' ? nodeId : null,
+                                                                            canSwitchSide: false,
+                                                                        })
+                                                                    }
+                                                                />
+                                                            ))}
+                                                        </ul>
+                                                    </div>
                                                 )}
                                                 {evalItem.affected_tests.length > 0 && (
                                                     <div className="git-tests-block">
                                                         <span className="git-tests-label">
-                                                            Potentially affected tests (naming heuristic):
+                                                            Potentially affected tests (naming heuristic,{' '}
+                                                            {evalItem.total_affected_tests > evalItem.affected_tests.length
+                                                                ? `${evidenceOffset + 1}–${evidenceOffset + evalItem.affected_tests.length} of ${evalItem.total_affected_tests}`
+                                                                : evalItem.total_affected_tests}
+                                                            ):
                                                         </span>
                                                         <ul className="git-impact-sublist">
                                                             {evalItem.affected_tests.map((tst) => (

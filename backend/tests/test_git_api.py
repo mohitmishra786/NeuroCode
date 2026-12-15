@@ -412,3 +412,135 @@ async def test_working_tree_staleness_expiration_and_missing_historical_object(
         assert expired_resp.status_code == 409
         assert expired_resp.json()["error"]["code"] == "comparison_expired"
         assert expired_resp.json()["error"]["retryable"] is True
+
+
+async def test_git_api_high_degree_evidence_pagination_and_source_beyond_100(
+    git_api_client: Neo4jClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Small-limit API pagination yields disjoint ordered evidence pages without re-traversal and binds callers beyond 100."""
+    repo = tmp_path / "high_degree_repo"
+    repo.mkdir(parents=True, exist_ok=True)
+    run_git(repo, ["init", "-b", "main"])
+    run_git(repo, ["config", "user.name", "NeuroCode Test"])
+    run_git(repo, ["config", "user.email", "test@neurocode.local"])
+    run_git(repo, ["config", "commit.gpgsign", "false"])
+
+    def contents(value: int) -> str:
+        helpers = "".join(f"def helper_{k:03}():\n    return {k}\n" for k in range(130))
+        calls = " + ".join(f"helper_{k:03}()" for k in range(130))
+        core = f"def core():\n    return {value} + {calls}\n"
+        tests = "".join(f"def test_{j:03}():\n    return core()\n" for j in range(125))
+        return helpers + core + tests
+
+    (repo / "test_core.py").write_text(contents(1), encoding="utf-8")
+    run_git(repo, ["add", "test_core.py"])
+    run_git(repo, ["commit", "-m", "v1"])
+    sha1 = run_git(repo, ["rev-parse", "HEAD"]).stdout.decode("utf-8").strip()
+
+    (repo / "test_core.py").write_text(contents(2), encoding="utf-8")
+    run_git(repo, ["add", "test_core.py"])
+    run_git(repo, ["commit", "-m", "v2"])
+    sha2 = run_git(repo, ["rev-parse", "HEAD"]).stdout.decode("utf-8").strip()
+
+    await _index_repo(git_api_client, repo, "cmp")
+
+    compare_calls = 0
+    from graph_db.git_compare import compare_snapshots_with_locations as orig_compare
+
+    async def counting_compare(*args: object, **kwargs: object) -> object:
+        nonlocal compare_calls
+        compare_calls += 1
+        return await orig_compare(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("graph_db.git_service.compare_snapshots_with_locations", counting_compare)
+
+    app.dependency_overrides[require_neo4j_client] = lambda: git_api_client
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+        seen_incoming: list[str] = []
+        seen_outgoing: list[str] = []
+        seen_tests: list[str] = []
+        cid: str | None = None
+
+        for ev_offset in (0, 40, 80, 120):
+            payload: dict[str, object] = {
+                "project": "cmp",
+                "mode": "commits",
+                "base": sha1,
+                "target": sha2,
+                "limit": 40,
+                "offset": 0,
+                "evidence_limit": 40,
+                "evidence_offset": ev_offset,
+            }
+            if cid is not None:
+                payload["comparison_id"] = cid
+            resp = await http.post("/graph/git/compare", json=payload)
+            assert resp.status_code == 200, resp.text
+            body = resp.json()
+            cid = body["comparison_id"]
+
+            assert body["truncated"] is False
+            assert body["partial"] is False
+            assert body["summary"]["impacted_base_count"] == 125
+            assert body["summary"]["impacted_target_count"] == 125
+            assert body["summary"]["affected_tests_base_count"] == 125
+            assert body["summary"]["affected_tests_target_count"] == 125
+            assert body["summary"]["partial"] is False
+
+            core_base = next(
+                r
+                for r in body["impact_results"]
+                if r["subject_id"] == "cmp::test_core.py::core" and r["side"] == "base"
+            )
+            assert core_base["total_incoming"] == 125
+            assert core_base["total_outgoing"] == 130
+            assert core_base["total_affected_tests"] == 125
+            assert core_base["truncated"] is False
+            assert core_base["partial"] is False
+
+            expected_more_in = ev_offset < 120
+            expected_more_out = ev_offset < 120
+            assert core_base["has_more_incoming"] is expected_more_in
+            assert core_base["has_more_outgoing"] is expected_more_out
+            assert body["has_more_impact_evidence"] is (expected_more_in or expected_more_out)
+
+            seen_incoming.extend(item["id"] for item in core_base["incoming"])
+            seen_outgoing.extend(item["id"] for item in core_base["outgoing"])
+            seen_tests.extend(item["id"] for item in core_base["affected_tests"])
+
+        # Traversal ran only once across all 4 evidence pages
+        assert compare_calls == 1
+        assert len(seen_incoming) == len(set(seen_incoming)) == 125
+        assert len(seen_outgoing) == len(set(seen_outgoing)) == 130
+        assert len(seen_tests) == len(set(seen_tests)) == 125
+        assert seen_incoming == [f"cmp::test_core.py::test_{j:03}" for j in range(125)]
+        assert seen_outgoing == [f"cmp::test_core.py::helper_{k:03}" for k in range(130)]
+
+        # Source navigation works for caller beyond position 100 and last outgoing helper
+        assert cid is not None
+        last_caller_src = await http.post(
+            "/graph/git/source",
+            json={
+                "comparison_id": cid,
+                "project": "cmp",
+                "node_id": "cmp::test_core.py::test_124",
+                "side": "base",
+            },
+        )
+        assert last_caller_src.status_code == 200, last_caller_src.text
+        assert "def test_124():" in last_caller_src.json()["text"]
+
+        last_callee_src = await http.post(
+            "/graph/git/source",
+            json={
+                "comparison_id": cid,
+                "project": "cmp",
+                "node_id": "cmp::test_core.py::helper_129",
+                "side": "target",
+            },
+        )
+        assert last_callee_src.status_code == 200, last_callee_src.text
+        assert "def helper_129():" in last_callee_src.json()["text"]

@@ -87,6 +87,9 @@ function makeCompareResponse(overrides: Partial<GitCompareResponse> = {}): GitCo
             impacted_target_count: 2,
             affected_tests_base_count: 1,
             affected_tests_target_count: 1,
+            impact_partial_base: false,
+            impact_partial_target: false,
+            partial: false,
         },
         symbol_changes: [
             {
@@ -135,9 +138,13 @@ function makeCompareResponse(overrides: Partial<GitCompareResponse> = {}): GitCo
         has_more_relationships: false,
         has_more_unresolved: false,
         has_more_impact: false,
+        has_more_impact_evidence: false,
         limit: 100,
         offset: 0,
+        evidence_limit: 100,
+        evidence_offset: 0,
         truncated: false,
+        partial: false,
         ...overrides,
     };
 }

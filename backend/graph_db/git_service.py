@@ -110,6 +110,8 @@ class GitCompareRequest(BaseModel):
     relationships: str | None = None
     limit: int = Field(default=DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT)
     offset: int = Field(default=0, ge=0)
+    evidence_limit: int | None = Field(default=None, ge=1, le=MAX_PAGE_LIMIT)
+    evidence_offset: int = Field(default=0, ge=0)
 
 
 class GitCompareResponse(BaseModel):
@@ -144,9 +146,13 @@ class GitCompareResponse(BaseModel):
     has_more_relationships: bool
     has_more_unresolved: bool
     has_more_impact: bool
+    has_more_impact_evidence: bool = False
     limit: int
     offset: int
+    evidence_limit: int = DEFAULT_PAGE_LIMIT
+    evidence_offset: int = 0
     truncated: bool = False
+    partial: bool = False
 
 
 class GitSourceRequest(BaseModel):
@@ -322,7 +328,14 @@ class GitComparisonService:
                 1,
                 int(self._ttl_seconds - (time.monotonic() - entry.created_at)),
             )
-            return self._paginate(entry, remaining_ttl, limit=request.limit, offset=request.offset)
+            return self._paginate(
+                entry,
+                remaining_ttl,
+                limit=request.limit,
+                offset=request.offset,
+                evidence_limit=request.evidence_limit,
+                evidence_offset=request.evidence_offset,
+            )
 
         base_snap, target_snap = await read_two_snapshots(
             client,
@@ -370,6 +383,8 @@ class GitComparisonService:
             int(self._ttl_seconds),
             limit=request.limit,
             offset=request.offset,
+            evidence_limit=request.evidence_limit,
+            evidence_offset=request.evidence_offset,
         )
 
     async def _verify_working_tree_still_matches(
@@ -401,13 +416,41 @@ class GitComparisonService:
         *,
         limit: int,
         offset: int,
+        evidence_limit: int | None = None,
+        evidence_offset: int = 0,
     ) -> GitCompareResponse:
         res = entry.result
         end = offset + limit
+        eff_ev_limit = evidence_limit if evidence_limit is not None else limit
+        ev_end = evidence_offset + eff_ev_limit
         syms = res.symbol_changes[offset:end]
         rels = res.relationship_changes[offset:end]
         unres = res.unresolved_changes[offset:end]
-        impacts = res.impact_results[offset:end]
+        paged_impacts: list[SymbolImpactSideEvaluation] = []
+        for imp in res.impact_results[offset:end]:
+            paged_incoming = imp.incoming[evidence_offset:ev_end]
+            paged_outgoing = imp.outgoing[evidence_offset:ev_end]
+            paged_tests = imp.affected_tests[evidence_offset:ev_end]
+            paged_impacts.append(
+                imp.model_copy(
+                    update={
+                        "incoming": paged_incoming,
+                        "outgoing": paged_outgoing,
+                        "affected_tests": paged_tests,
+                        "total_incoming": imp.total_incoming,
+                        "total_outgoing": imp.total_outgoing,
+                        "total_affected_tests": imp.total_affected_tests,
+                        "has_more_incoming": ev_end < imp.total_incoming,
+                        "has_more_outgoing": ev_end < imp.total_outgoing,
+                        "has_more_affected_tests": ev_end < imp.total_affected_tests,
+                        "partial": imp.partial,
+                    }
+                )
+            )
+        has_more_evidence = any(
+            imp.has_more_incoming or imp.has_more_outgoing or imp.has_more_affected_tests
+            for imp in paged_impacts
+        )
 
         return GitCompareResponse(
             comparison_id=entry.comparison_id,
@@ -438,7 +481,7 @@ class GitComparisonService:
             symbol_changes=syms,
             relationship_changes=rels,
             unresolved_changes=unres,
-            impact_results=impacts,
+            impact_results=paged_impacts,
             total_symbol_changes=len(res.symbol_changes),
             total_relationship_changes=len(res.relationship_changes),
             total_unresolved_changes=len(res.unresolved_changes),
@@ -447,9 +490,13 @@ class GitComparisonService:
             has_more_relationships=end < len(res.relationship_changes),
             has_more_unresolved=end < len(res.unresolved_changes),
             has_more_impact=end < len(res.impact_results),
+            has_more_impact_evidence=has_more_evidence,
             limit=limit,
             offset=offset,
+            evidence_limit=eff_ev_limit,
+            evidence_offset=evidence_offset,
             truncated=res.truncated,
+            partial=res.partial,
         )
 
     async def read_bound_source(

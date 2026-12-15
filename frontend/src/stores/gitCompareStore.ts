@@ -154,6 +154,7 @@ export interface GitCompareState {
     readonly staleMessage: string | null;
     readonly limit: number;
     readonly offset: number;
+    readonly evidenceOffset: number;
 
     readonly openPanel: (preferredProject?: string | null) => Promise<void>;
     readonly closePanel: () => void;
@@ -166,7 +167,10 @@ export interface GitCompareState {
     readonly toggleRelationship: (rel: ImpactRelationshipType) => void;
     readonly setChangeTypeFilter: (filter: 'all' | GitSymbolChangeType) => void;
     readonly setSearchFilter: (query: string) => void;
-    readonly runComparison: (options?: { pageOffset?: number }) => Promise<void>;
+    readonly runComparison: (options?: {
+        pageOffset?: number;
+        evidenceOffset?: number;
+    }) => Promise<void>;
     readonly verifyWorkingTreeFreshness: () => Promise<boolean>;
     readonly openBoundSource: (params: {
         side: GitCompareSide;
@@ -200,6 +204,7 @@ export const useGitCompareStore = create<GitCompareState>((set, get) => ({
     staleMessage: null,
     limit: 100,
     offset: 0,
+    evidenceOffset: 0,
 
     openPanel: async (preferredProject?: string | null) => {
         set({ isOpen: true });
@@ -258,6 +263,7 @@ export const useGitCompareStore = create<GitCompareState>((set, get) => ({
             isWorkingTreeStale: false,
             staleMessage: null,
             offset: 0,
+            evidenceOffset: 0,
         });
 
         try {
@@ -356,13 +362,18 @@ export const useGitCompareStore = create<GitCompareState>((set, get) => ({
     setChangeTypeFilter: (changeTypeFilter) => set({ changeTypeFilter }),
     setSearchFilter: (searchFilter) => set({ searchFilter }),
 
-    runComparison: async (options?: { pageOffset?: number }) => {
+    runComparison: async (options?: { pageOffset?: number; evidenceOffset?: number }) => {
         const state = get();
         const project = state.selectedProject;
         if (!project) return;
 
-        const isPagination = options?.pageOffset !== undefined && state.result !== null;
-        const nextOffset = options?.pageOffset ?? 0;
+        const isPagination =
+            (options?.pageOffset !== undefined || options?.evidenceOffset !== undefined) &&
+            state.result !== null;
+        const nextOffset = options?.pageOffset ?? (isPagination ? state.offset : 0);
+        const nextEvidenceOffset =
+            options?.evidenceOffset ??
+            (options?.pageOffset !== undefined ? 0 : isPagination ? state.evidenceOffset : 0);
         const comparisonId = isPagination ? state.result?.comparison_id : undefined;
 
         const expectedMode = state.mode;
@@ -391,6 +402,8 @@ export const useGitCompareStore = create<GitCompareState>((set, get) => ({
                     relationships: state.relationships.join(','),
                     limit: state.limit,
                     offset: nextOffset,
+                    evidence_limit: state.limit,
+                    evidence_offset: nextEvidenceOffset,
                 },
                 controller.signal,
             );
@@ -411,6 +424,7 @@ export const useGitCompareStore = create<GitCompareState>((set, get) => ({
                 isWorkingTreeStale: false,
                 staleMessage: null,
                 offset: response.offset,
+                evidenceOffset: response.evidence_offset,
             });
         } catch (error) {
             if (seq !== compareSeq || isAbort(error)) return;
@@ -522,5 +536,6 @@ export function resetGitCompareStore(): void {
         staleMessage: null,
         limit: 100,
         offset: 0,
+        evidenceOffset: 0,
     });
 }

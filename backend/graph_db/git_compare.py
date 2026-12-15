@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import threading
 from collections import defaultdict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -33,7 +34,7 @@ from graph_db.impact_service import (
     IMPACT_DISCLAIMER,
     MAX_DEPTH,
     TEST_HEURISTIC_RULE,
-    ImpactAnalysisResponse,
+    FullImpactResult,
     ImpactAnalysisService,
     ImpactEdge,
     ImpactNodeItem,
@@ -64,7 +65,15 @@ SymbolKind = Literal["module", "class", "function", "method", "variable"]
 EdgeChangeType = Literal["added", "removed", "modified"]
 SideLabel = Literal["base", "target"]
 
-_PY_PARSER = Parser(ProjectParser.PYTHON_LANG)
+_THREAD_LOCAL = threading.local()
+
+
+def _get_py_parser() -> Parser:
+    parser: Parser | None = getattr(_THREAD_LOCAL, "py_parser", None)
+    if parser is None:
+        parser = Parser(ProjectParser.PYTHON_LANG)
+        _THREAD_LOCAL.py_parser = parser
+    return parser
 
 
 class LocationSpan(BaseModel):
@@ -164,7 +173,12 @@ class SymbolImpactSideEvaluation(BaseModel):
     side: SideLabel
     total_incoming: int = 0
     total_outgoing: int = 0
+    total_affected_tests: int = 0
+    has_more_incoming: bool = False
+    has_more_outgoing: bool = False
+    has_more_affected_tests: bool = False
     truncated: bool = False
+    partial: bool = False
     incoming: list[SideImpactPathItem] = Field(default_factory=list)
     outgoing: list[SideImpactPathItem] = Field(default_factory=list)
     affected_tests: list[SideImpactPathItem] = Field(default_factory=list)
@@ -189,6 +203,9 @@ class ComparisonSummary(BaseModel):
     impacted_target_count: int = 0
     affected_tests_base_count: int = 0
     affected_tests_target_count: int = 0
+    impact_partial_base: bool = False
+    impact_partial_target: bool = False
+    partial: bool = False
 
 
 class ComparisonGraphResult(BaseModel):
@@ -215,6 +232,7 @@ class ComparisonGraphResult(BaseModel):
     unresolved_changes: list[UnresolvedReferenceChangeItem] = Field(default_factory=list)
     impact_results: list[SymbolImpactSideEvaluation] = Field(default_factory=list)
     truncated: bool = False
+    partial: bool = False
 
 
 @dataclass(slots=True)
@@ -395,9 +413,12 @@ def _cst_digest(
 
 def _collect_ast_fingerprints(
     content: bytes,
+    *,
+    parser: Parser | None = None,
 ) -> tuple[str, dict[tuple[str, tuple[str, ...]], tuple[str, str]]]:
     """Return (module_fp, {(kind, scope_path): (structural_fp, rename_fp)})."""
-    tree = _PY_PARSER.parse(content)
+    active_parser = parser or _get_py_parser()
+    tree = active_parser.parse(content)
     root = tree.root_node
     module_fp = _cst_digest(root, content)
     results: dict[tuple[str, tuple[str, ...]], tuple[str, str]] = {}
@@ -666,10 +687,11 @@ def _parse_snapshot_sync(snapshot: SnapshotData) -> _ParsedSnapshotGraph:
             "line_number": None,
         }
 
+    py_parser = _get_py_parser()
     for mod in modules:
         snap_file = snapshot.files.get(mod.relative_path)
         raw_bytes = snap_file.content if snap_file is not None else b""
-        module_fp, ast_fps = _collect_ast_fingerprints(raw_bytes)
+        module_fp, ast_fps = _collect_ast_fingerprints(raw_bytes, parser=py_parser)
         _register_module_symbols(
             mod,
             module_fp,
@@ -1332,6 +1354,8 @@ async def compare_snapshots_with_locations(
 
     impact_results: list[SymbolImpactSideEvaluation] = []
     any_truncated = False
+    base_partial = False
+    target_partial = False
     base_impacted_ids: set[str] = set()
     target_impacted_ids: set[str] = set()
     base_test_ids: set[str] = set()
@@ -1340,19 +1364,23 @@ async def compare_snapshots_with_locations(
 
     for subject_id, reason_kind, side in sorted(impact_subjects, key=lambda x: (x[2], x[0])):
         snap_client = base_client if side == "base" else target_client
-        resp: ImpactAnalysisResponse = await impact_svc.analyze_impact(
+        full_res: FullImpactResult = await impact_svc.analyze_impact_full(
             snap_client,  # type: ignore[arg-type]
             subject_id,
             max_depth=max_depth,
             relationships=relationships,
             project=base_snapshot.project_key,
         )
-        effective_rels = list(resp.relationships)
-        if resp.truncated:
+        effective_rels = list(full_res.relationships)
+        if full_res.truncated:
             any_truncated = True
-        inc = _to_side_items(resp.incoming, side)
-        out = _to_side_items(resp.outgoing, side)
-        tests = _to_side_items(resp.affected_tests, side)
+            if side == "base":
+                base_partial = True
+            else:
+                target_partial = True
+        inc = _to_side_items(full_res.incoming, side)
+        out = _to_side_items(full_res.outgoing, side)
+        tests = _to_side_items(full_res.affected_tests, side)
         if side == "base":
             base_impacted_ids.update(item.id for item in inc)
             base_test_ids.update(item.id for item in tests)
@@ -1365,9 +1393,14 @@ async def compare_snapshots_with_locations(
                 subject_id=subject_id,
                 change_type=reason_kind,
                 side=side,
-                total_incoming=resp.total_incoming,
-                total_outgoing=resp.total_outgoing,
-                truncated=resp.truncated,
+                total_incoming=len(inc),
+                total_outgoing=len(out),
+                total_affected_tests=len(tests),
+                has_more_incoming=False,
+                has_more_outgoing=False,
+                has_more_affected_tests=False,
+                truncated=full_res.truncated,
+                partial=full_res.truncated,
                 incoming=inc,
                 outgoing=out,
                 affected_tests=tests,
@@ -1402,6 +1435,9 @@ async def compare_snapshots_with_locations(
         impacted_target_count=len(target_impacted_ids),
         affected_tests_base_count=len(base_test_ids),
         affected_tests_target_count=len(target_test_ids),
+        impact_partial_base=base_partial,
+        impact_partial_target=target_partial,
+        partial=any_truncated,
     )
 
     result = ComparisonGraphResult(
@@ -1418,6 +1454,7 @@ async def compare_snapshots_with_locations(
         unresolved_changes=unresolved_changes,
         impact_results=impact_results,
         truncated=any_truncated,
+        partial=any_truncated,
     )
     base_locs = {
         sid: SnapshotSymbolLocation(relative_path=sym.relative_path, location=sym.location)

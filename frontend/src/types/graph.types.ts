@@ -673,7 +673,12 @@ export interface SymbolImpactSideEvaluation {
     readonly side: GitCompareSide;
     readonly total_incoming: number;
     readonly total_outgoing: number;
+    readonly total_affected_tests: number;
+    readonly has_more_incoming: boolean;
+    readonly has_more_outgoing: boolean;
+    readonly has_more_affected_tests: boolean;
     readonly truncated: boolean;
+    readonly partial: boolean;
     readonly incoming: readonly SideImpactPathItem[];
     readonly outgoing: readonly SideImpactPathItem[];
     readonly affected_tests: readonly SideImpactPathItem[];
@@ -696,6 +701,9 @@ export interface GitComparisonSummary {
     readonly impacted_target_count: number;
     readonly affected_tests_base_count: number;
     readonly affected_tests_target_count: number;
+    readonly impact_partial_base: boolean;
+    readonly impact_partial_target: boolean;
+    readonly partial: boolean;
 }
 
 export interface GitLimitsInfo {
@@ -718,6 +726,8 @@ export interface GitCompareRequest {
     readonly relationships?: string | null;
     readonly limit?: number;
     readonly offset?: number;
+    readonly evidence_limit?: number;
+    readonly evidence_offset?: number;
 }
 
 export interface GitCompareResponse {
@@ -750,9 +760,13 @@ export interface GitCompareResponse {
     readonly has_more_relationships: boolean;
     readonly has_more_unresolved: boolean;
     readonly has_more_impact: boolean;
+    readonly has_more_impact_evidence: boolean;
     readonly limit: number;
     readonly offset: number;
+    readonly evidence_limit: number;
+    readonly evidence_offset: number;
     readonly truncated: boolean;
+    readonly partial: boolean;
 }
 
 export interface GitSourceRequest {

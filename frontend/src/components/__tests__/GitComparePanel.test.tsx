@@ -83,6 +83,9 @@ function makeCompare(overrides: Partial<GitCompareResponse> = {}): GitCompareRes
             impacted_target_count: 1,
             affected_tests_base_count: 1,
             affected_tests_target_count: 0,
+            impact_partial_base: false,
+            impact_partial_target: false,
+            partial: false,
         },
         symbol_changes: [
             {
@@ -158,7 +161,12 @@ function makeCompare(overrides: Partial<GitCompareResponse> = {}): GitCompareRes
                 side: 'base',
                 total_incoming: 1,
                 total_outgoing: 0,
+                total_affected_tests: 1,
+                has_more_incoming: false,
+                has_more_outgoing: false,
+                has_more_affected_tests: false,
                 truncated: true,
+                partial: true,
                 incoming: [
                     {
                         side: 'base',
@@ -203,9 +211,13 @@ function makeCompare(overrides: Partial<GitCompareResponse> = {}): GitCompareRes
         has_more_relationships: false,
         has_more_unresolved: false,
         has_more_impact: false,
+        has_more_impact_evidence: false,
         limit: 100,
         offset: 0,
+        evidence_limit: 100,
+        evidence_offset: 0,
         truncated: true,
+        partial: true,
         ...overrides,
     };
 }
@@ -353,11 +365,15 @@ describe('GitComparePanel', () => {
                     impacted_target_count: 0,
                     affected_tests_base_count: 0,
                     affected_tests_target_count: 0,
+                    impact_partial_base: false,
+                    impact_partial_target: false,
+                    partial: false,
                 },
                 symbol_changes: [],
                 relationship_changes: [],
                 impact_results: [],
                 truncated: false,
+                partial: false,
             }),
         });
         rerender(<GitComparePanel />);
@@ -375,5 +391,186 @@ describe('GitComparePanel', () => {
             screen.getByText('Working tree changed since this comparison ran.'),
         ).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Refresh comparison' })).toBeInTheDocument();
+    });
+
+    it('pages high-degree impact evidence beyond 100 callers and opens source for caller 125', async () => {
+        const makeCallerItem = (j: number) => ({
+            side: 'base' as const,
+            id: `cmp::test_core.py::test_${String(j).padStart(3, '0')}`,
+            name: `test_${String(j).padStart(3, '0')}`,
+            type: 'function' as const,
+            depth: 1,
+            relationship_types: ['CALLS'],
+            path: [
+                {
+                    source_id: `cmp::test_core.py::test_${String(j).padStart(3, '0')}`,
+                    target_id: 'cmp::test_core.py::core',
+                    relationship_type: 'CALLS',
+                    traversal: 'forward' as const,
+                },
+            ],
+            reason: 'Calls core (depth 1)',
+            confidence: 'confirmed',
+        });
+
+        const page1Incoming = Array.from({ length: 100 }, (_, i) => makeCallerItem(i));
+        const page2Incoming = Array.from({ length: 25 }, (_, i) => makeCallerItem(100 + i));
+
+        const baseSummary = {
+            symbols_added: 0,
+            symbols_removed: 0,
+            symbols_modified: 1,
+            symbols_moved: 0,
+            symbols_renamed: 0,
+            symbols_location_changed: 0,
+            edges_added: 0,
+            edges_removed: 0,
+            edges_modified: 0,
+            unresolved_became_unresolved: 0,
+            unresolved_newly_resolved: 0,
+            rename_ambiguous_count: 0,
+            impacted_base_count: 125,
+            impacted_target_count: 125,
+            affected_tests_base_count: 125,
+            affected_tests_target_count: 125,
+            impact_partial_base: false,
+            impact_partial_target: false,
+            partial: false,
+        };
+
+        const page1 = makeCompare({
+            comparison_id: 'cmp-high-deg',
+            summary: baseSummary,
+            symbol_changes: [
+                {
+                    change_type: 'modified',
+                    kind: 'function',
+                    id: 'cmp::test_core.py::core',
+                    before_id: 'cmp::test_core.py::core',
+                    after_id: 'cmp::test_core.py::core',
+                    name: 'core',
+                    before_name: 'core',
+                    after_name: 'core',
+                    before_path: 'test_core.py',
+                    after_path: 'test_core.py',
+                    content_changed: true,
+                    path_changed: false,
+                    side_availability: 'both',
+                },
+            ],
+            relationship_changes: [],
+            impact_results: [
+                {
+                    subject_id: 'cmp::test_core.py::core',
+                    change_type: 'modified',
+                    side: 'base',
+                    total_incoming: 125,
+                    total_outgoing: 0,
+                    total_affected_tests: 125,
+                    has_more_incoming: true,
+                    has_more_outgoing: false,
+                    has_more_affected_tests: true,
+                    truncated: false,
+                    partial: false,
+                    incoming: page1Incoming,
+                    outgoing: [],
+                    affected_tests: page1Incoming,
+                },
+            ],
+            total_symbol_changes: 1,
+            total_relationship_changes: 0,
+            total_impact_results: 1,
+            has_more_impact_evidence: true,
+            evidence_limit: 100,
+            evidence_offset: 0,
+            truncated: false,
+            partial: false,
+        });
+
+        const page2 = makeCompare({
+            ...page1,
+            impact_results: [
+                {
+                    ...page1.impact_results[0],
+                    has_more_incoming: false,
+                    has_more_affected_tests: false,
+                    incoming: page2Incoming,
+                    affected_tests: page2Incoming,
+                },
+            ],
+            has_more_impact_evidence: false,
+            evidence_offset: 100,
+        });
+
+        const compareSpy = vi.spyOn(api, 'compareGit').mockResolvedValueOnce(page2);
+        const sourceSpy = vi.spyOn(api, 'getGitSource').mockResolvedValueOnce({
+            comparison_id: 'cmp-high-deg',
+            project: 'cmp',
+            side: 'base',
+            snapshot_id: 'a'.repeat(40),
+            node_id: 'cmp::test_core.py::test_124',
+            relative_path: 'test_core.py',
+            language: 'python',
+            content_hash: 'h'.repeat(64),
+            definition: { start_line: 250, start_column: 0, end_line: 251, end_column: 17, start_byte: 0, end_byte: 34 },
+            excerpt: { start_line: 250, start_column: 0, end_line: 251, end_column: 17, start_byte: 0, end_byte: 34 },
+            text: 'def test_124():\n    return core()',
+            selection_start: 0,
+            selection_end: 34,
+        });
+
+        useGitCompareStore.setState({
+            isOpen: true,
+            projects: [{ id: 'cmp', name: 'cmp', root_path: '/tmp/cmp' }],
+            selectedProject: 'cmp',
+            refs: makeRefs(),
+            mode: 'commits',
+            baseSelector: 'a'.repeat(40),
+            targetSelector: 'b'.repeat(40),
+            result: page1,
+            evidenceOffset: 0,
+        });
+
+        render(
+            <>
+                <GitComparePanel />
+                <SourcePanel />
+            </>,
+        );
+
+        expect(screen.getAllByText('125 / 125')).toHaveLength(2);
+        expect(screen.getByText('Incoming dependents (1–100 of 125):')).toBeInTheDocument();
+        expect(screen.queryByText(/Partial results/)).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Next impact evidence' }));
+
+        await waitFor(() => {
+            expect(compareSpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    comparison_id: 'cmp-high-deg',
+                    evidence_offset: 100,
+                    evidence_limit: 100,
+                }),
+                expect.any(AbortSignal),
+            );
+            expect(screen.getByText('Incoming dependents (101–125 of 125):')).toBeInTheDocument();
+        });
+
+        const caller124Buttons = screen.getAllByRole('button', { name: 'test_core.py::test_124' });
+        fireEvent.click(caller124Buttons[0]);
+
+        await waitFor(() => {
+            expect(sourceSpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    comparison_id: 'cmp-high-deg',
+                    node_id: 'cmp::test_core.py::test_124',
+                    side: 'base',
+                }),
+                expect.any(AbortSignal),
+            );
+            expect(screen.getByRole('group', { name: 'Source excerpt' })).toHaveTextContent(
+                'def test_124()',
+            );
+        });
     });
 });

@@ -147,6 +147,23 @@ class ImpactSummary(BaseModel):
     affected_tests: int = 0
 
 
+@dataclass(slots=True)
+class FullImpactResult:
+    """Unpaged bounded traversal result before presentation slicing."""
+
+    node: ImpactTargetNode
+    project: str
+    revision: int
+    max_depth: int
+    relationships: list[str]
+    incoming: list[ImpactNodeItem]
+    outgoing: list[ImpactNodeItem]
+    affected_modules: list[ImpactModuleSummary]
+    affected_tests: list[ImpactNodeItem]
+    truncated: bool
+    summary: ImpactSummary
+
+
 class ImpactAnalysisResponse(BaseModel):
     """Response model for GET /graph/impact/{node_id}."""
 
@@ -711,7 +728,7 @@ class ImpactAnalysisService:
         summaries.sort(key=lambda m: (m.min_depth, m.id))
         return summaries
 
-    async def analyze_impact(
+    async def analyze_impact_full(
         self,
         client: Neo4jClient,
         node_id: str,
@@ -719,18 +736,16 @@ class ImpactAnalysisService:
         max_depth: int = DEFAULT_IMPACT_DEPTH,
         relationships: str | None = None,
         project: str | None = None,
-        limit: int = DEFAULT_LIMIT,
-        offset: int = 0,
-    ) -> ImpactAnalysisResponse:
-        """Analyze incoming dependents and outgoing dependencies for a node."""
-        self._validate_bounds(max_depth, limit=limit, offset=offset)
+    ) -> FullImpactResult:
+        """Run bounded impact traversal without presentation pagination slicing."""
+        self._validate_bounds(max_depth)
         rel_types = parse_relationship_filter(relationships)
         if "::" not in node_id:
             async with self._read_snapshot(client):
                 await self._resolve_start(client, node_id, project)
             raise ImpactNotFoundError(f"Node not found: {node_id}")
 
-        async def build(revision: int) -> ImpactAnalysisResponse:
+        async def build(revision: int) -> FullImpactResult:
             start, project_key = await self._resolve_start(client, node_id, project)
             seeds, own_truncated = await self._expand_ownership_seeds(
                 client, start, project_key
@@ -747,8 +762,6 @@ class ImpactAnalysisService:
                 for item in all_incoming
                 if is_potential_test_node(item.id, item.name, item.type, item.file_path)
             ]
-            paged_incoming = all_incoming[offset : offset + limit]
-            paged_outgoing = all_outgoing[offset : offset + limit]
             summary = ImpactSummary(
                 direct_incoming=sum(1 for item in all_incoming if item.depth == 1),
                 indirect_incoming=sum(1 for item in all_incoming if item.depth > 1),
@@ -756,28 +769,64 @@ class ImpactAnalysisService:
                 affected_modules=len(affected_modules),
                 affected_tests=len(affected_tests),
             )
-            return ImpactAnalysisResponse(
+            return FullImpactResult(
                 node=start,
                 project=project_key,
                 revision=revision,
                 max_depth=max_depth,
                 relationships=rel_types,
-                incoming=paged_incoming,
-                outgoing=paged_outgoing,
-                affected_modules=affected_modules[:limit],
-                affected_tests=affected_tests[:limit],
-                total_incoming=len(all_incoming),
-                total_outgoing=len(all_outgoing),
-                has_more_incoming=(offset + limit) < len(all_incoming),
-                has_more_outgoing=(offset + limit) < len(all_outgoing),
-                limit=limit,
-                offset=offset,
+                incoming=all_incoming,
+                outgoing=all_outgoing,
+                affected_modules=affected_modules,
+                affected_tests=affected_tests,
                 truncated=own_truncated or in_truncated or out_truncated,
                 summary=summary,
             )
 
         return await self._read_consistently(
             client, extract_project_key(node_id), build
+        )
+
+    async def analyze_impact(
+        self,
+        client: Neo4jClient,
+        node_id: str,
+        *,
+        max_depth: int = DEFAULT_IMPACT_DEPTH,
+        relationships: str | None = None,
+        project: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+        offset: int = 0,
+    ) -> ImpactAnalysisResponse:
+        """Analyze incoming dependents and outgoing dependencies for a node."""
+        self._validate_bounds(max_depth, limit=limit, offset=offset)
+        full = await self.analyze_impact_full(
+            client,
+            node_id,
+            max_depth=max_depth,
+            relationships=relationships,
+            project=project,
+        )
+        paged_incoming = full.incoming[offset : offset + limit]
+        paged_outgoing = full.outgoing[offset : offset + limit]
+        return ImpactAnalysisResponse(
+            node=full.node,
+            project=full.project,
+            revision=full.revision,
+            max_depth=full.max_depth,
+            relationships=full.relationships,
+            incoming=paged_incoming,
+            outgoing=paged_outgoing,
+            affected_modules=full.affected_modules[:limit],
+            affected_tests=full.affected_tests[:limit],
+            total_incoming=len(full.incoming),
+            total_outgoing=len(full.outgoing),
+            has_more_incoming=(offset + limit) < len(full.incoming),
+            has_more_outgoing=(offset + limit) < len(full.outgoing),
+            limit=limit,
+            offset=offset,
+            truncated=full.truncated,
+            summary=full.summary,
         )
 
     async def get_callers(

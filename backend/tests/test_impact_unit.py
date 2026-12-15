@@ -330,3 +330,43 @@ async def test_http_impact_is_retryable_when_revision_never_stabilizes() -> None
             assert same.json()["error"]["retryable"] is True
     finally:
         app.dependency_overrides.clear()
+
+
+async def test_phase5_analyze_impact_preserves_default_100_page_while_full_is_unpaged() -> None:
+    nodes: dict[str, dict[str, Any]] = {
+        "p::core.py::core": {
+            "id": "p::core.py::core",
+            "name": "core",
+            "labels": ["Function"],
+            "qualified_name": "core.core",
+            "line_number": 1,
+        }
+    }
+    edges: list[tuple[str, str, str]] = []
+    for i in range(125):
+        cid = f"p::tests/test_c.py::test_{i:03}"
+        nodes[cid] = {
+            "id": cid,
+            "name": f"test_{i:03}",
+            "labels": ["Function"],
+            "qualified_name": f"tests.test_c.test_{i:03}",
+            "line_number": i + 2,
+        }
+        edges.append((cid, "p::core.py::core", "CALLS"))
+
+    fake = _FakeImpactClient(nodes=nodes, dep_edges=edges, revision=1)
+    svc = ImpactAnalysisService()
+
+    paged = await svc.analyze_impact(fake, "p::core.py::core", relationships="CALLS")  # type: ignore[arg-type]
+    assert paged.limit == 100
+    assert paged.offset == 0
+    assert paged.total_incoming == 125
+    assert len(paged.incoming) == 100
+    assert len(paged.affected_tests) == 100
+    assert paged.has_more_incoming is True
+    assert paged.truncated is False
+
+    full = await svc.analyze_impact_full(fake, "p::core.py::core", relationships="CALLS")  # type: ignore[arg-type]
+    assert len(full.incoming) == 125
+    assert len(full.affected_tests) == 125
+    assert full.truncated is False
