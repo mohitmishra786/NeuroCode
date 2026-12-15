@@ -71,7 +71,7 @@ async def _index(db: Neo4jClient, root: Path, project: str) -> None:
 async def _get(
     db: Neo4jClient,
     node_id: str,
-    **params: object,
+    **params: int,
 ) -> httpx.Response:
     app.dependency_overrides[require_neo4j_client] = lambda: db
     transport = httpx.ASGITransport(app=app)
