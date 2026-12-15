@@ -465,88 +465,77 @@ class Neo4jClient(LoggerMixin):
         raise last_error if last_error else RuntimeError("schema init failed")
 
     async def _run_schema_statements(self) -> None:
-        """Execute all schema DDL once (constraints must all succeed)."""
+        """Execute schema DDL sequentially and retry transient startup failures."""
         constraint_stmts = GraphSchema.get_constraint_creation_statements()
         index_stmts = GraphSchema.get_index_creation_statements()
 
-        # The two generators overlap (unique properties produce constraint
-        # statements in both); deduplicate so identical DDL never races
-        # against itself under the parallel gather below.
-        seen: set[str] = set()
-        deduped_constraints = [
-            s for s in constraint_stmts if s not in seen
-        ]
-        for stmt in constraint_stmts:
-            seen.add(stmt)
+        deduped_constraints = list(dict.fromkeys(constraint_stmts))
         constraint_set = set(deduped_constraints)
-        deduped_indexes = [s for s in index_stmts if s not in constraint_set]
+        deduped_indexes = [
+            s for s in dict.fromkeys(index_stmts) if s not in constraint_set
+        ]
 
         constraint_errors: list[tuple[str, str]] = []
         index_errors: list[tuple[str, str]] = []
+        transient_errors: list[tuple[str, str]] = []
 
-        async def create_constraint(stmt: str) -> tuple[str, str | None]:
-            """Create a single constraint."""
+        async def _exec_ddl(stmt: str, *, is_constraint: bool) -> None:
             try:
                 await self.execute_write(stmt)
-                return (stmt, None)
+            except (ServiceUnavailable, SessionExpired, TransientError) as e:
+                transient_errors.append((stmt, str(e)))
             except Exception as e:
                 error_msg = str(e)
+                lowered = error_msg.lower()
+                if "database not available" in lowered:
+                    transient_errors.append((stmt, error_msg))
+                    return
                 soft = (
                     "ConstraintAlreadyExists" in error_msg
+                    or "IndexAlreadyExists" in error_msg
                     or "EquivalentSchemaRuleAlreadyExists" in error_msg
-                    or "already exists" in error_msg.lower()
-                    or "Database not available" in error_msg
+                    or "already exists" in lowered
                     or "Enterprise Edition" in error_msg
                 )
                 if not soft:
-                    return (stmt, error_msg)
-                return (stmt, None)
+                    if is_constraint:
+                        constraint_errors.append((stmt, error_msg))
+                    else:
+                        index_errors.append((stmt, error_msg))
 
-        async def create_index(stmt: str) -> tuple[str, str | None]:
-            """Create a single index."""
-            try:
-                await self.execute_write(stmt)
-                return (stmt, None)
-            except Exception as e:
-                error_msg = str(e)
-                if "IndexAlreadyExists" not in error_msg and "Database not available" not in error_msg:
-                    return (stmt, error_msg)
-                return (stmt, None)
+        # Run sequentially so Neo4j schema token locks never contend on startup.
+        for stmt in deduped_constraints:
+            await _exec_ddl(stmt, is_constraint=True)
+        for stmt in deduped_indexes:
+            await _exec_ddl(stmt, is_constraint=False)
 
-        constraint_tasks = [create_constraint(stmt) for stmt in deduped_constraints]
-        index_tasks = [create_index(stmt) for stmt in deduped_indexes]
+        if transient_errors:
+            self.log.warning(
+                "schema_transient_failure",
+                transient_count=len(transient_errors),
+                first_error=transient_errors[0][1],
+            )
+            raise RuntimeError(
+                f"Transient schema failure on {len(transient_errors)} statement(s): "
+                f"{transient_errors[0][1]}"
+            )
 
-        all_tasks = constraint_tasks + index_tasks
-        results = await asyncio.gather(*all_tasks, return_exceptions=True)
-
-        for result in results:
-            if isinstance(result, BaseException):
-                raise result
-            stmt, error = result
-            if error:
-                if stmt in constraint_stmts:
-                    constraint_errors.append((stmt, error))
-                else:
-                    index_errors.append((stmt, error))
-
-        # Raise error if critical constraint creation failed
-        if constraint_errors:
+        if constraint_errors or index_errors:
             self.log.error(
                 "schema_initialization_failed",
                 constraint_count=len(constraint_errors),
                 index_count=len(index_errors),
             )
             raise RuntimeError(
-                f"Failed to create {len(constraint_errors)} constraint(s). "
-                f"Schema may be in inconsistent state."
+                f"Failed to create {len(constraint_errors)} constraint(s) and "
+                f"{len(index_errors)} index(es)."
             )
 
-        # Log warning if indexes failed (non-critical)
-        if index_errors:
-            self.log.warning(
-                "schema_index_issues",
-                index_count=len(index_errors),
-            )
+        if self._driver is not None:
+            try:
+                await self.execute_query("CALL db.awaitIndexes(10)")
+            except Exception:
+                pass
 
         self.log.info("schema_initialized")
 
