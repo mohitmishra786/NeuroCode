@@ -692,9 +692,11 @@ Blocked / Deferred (with justification).
     function in another module, and sibling symbols) plus
     `backend/tests/fixtures/impact_expected.json`.
   - **Backend traversal & API:**
-    - `backend/graph_db/neo4j_client.py`: added `graph_read()` single-snapshot
-      read transaction plus bounded single-hop queries `get_impact_node`,
-      `get_structural_children_frontier`, and `get_dependency_frontier`.
+    - `backend/graph_db/neo4j_client.py`: added `graph_read()` plus bounded
+      single-hop queries `get_impact_node`, `get_structural_children_frontier`,
+      and `get_dependency_frontier`. `graph_read()` is READ COMMITTED, not a
+      frozen snapshot. Impact reads bracket the project revision; see the
+      Phase 5 remediation section.
     - `backend/graph_db/impact_service.py`: added `ImpactAnalysisService` with
       project-scoped level-by-level BFS (`CALLS`, `IMPORTS`, `INHERITS`),
       depth defaults/caps (impact/tests default 3, callers/callees default 1,
@@ -702,7 +704,8 @@ Blocked / Deferred (with justification).
       (`MAX_TRAVERSAL_NODES=2000`, `MAX_STEP_EDGES=5000`), `Module`/`Class`
       seed ownership expansion (without incrementing dependency depth and
       without mid-traversal sibling leakage), deterministic tie-breaking,
-      naming-heuristic test detection, and snapshot revision consistency.
+      naming-heuristic test detection, and revision bracketing (a response is
+      not a Neo4j snapshot; a torn read is retried or returned as HTTP 409).
     - `backend/api/routes/graph.py`: added `GET /graph/impact/{node_id:path}`,
       `GET /graph/callers/{node_id:path}`, `GET /graph/callees/{node_id:path}`,
       `GET /graph/dependency-path`, and
@@ -728,7 +731,8 @@ Blocked / Deferred (with justification).
     `tests/test_impact_integration.py` (3 disposable-Neo4j integration tests
     covering exact hand-reviewed fixture outcomes, diamond tie-breaking,
     cycles, aliases, inheritance, ownership expansion, slashed keys,
-    pagination, validation errors, and concurrent write snapshot consistency).
+    pagination, validation errors, and revision bracketing under concurrent
+    writes). Path edges keep stored directions and a `traversal` field.
   - Frontend: `src/stores/impactStore.test.ts` (4 tests),
     `src/components/__tests__/ImpactPanel.test.tsx` (3 tests), `focusNode`
     ancestor-expansion test in `src/stores/treeStore.test.ts`, and
@@ -842,8 +846,19 @@ Blocked / Deferred (with justification).
     `npm run type-check` exit 0. Chromium `e2e/impact-analysis.mjs` exit 0,
     **10/10** checks, including the nested-module partial banner and the
     complete empty `CALLS` result.
-- **Next milestone:** Entry gate — rerun ingestion, impact, store, and browser
-  checks, then correct any remaining snapshot or path docs before source
-  navigation.
+- **Entry gate:** Passed. Phase 5's implementation summary no longer calls
+  `graph_read()` a frozen snapshot. `docs/IMPACT_ANALYSIS.md` and
+  `docs/API.md` already describe revision bracketing, stored path directions,
+  and the ownership-depth truncation flag.
+  - Ingestion and impact: `pytest` on `test_incremental_integration.py`,
+    `test_differential.py`, `test_graph_updates.py`,
+    `test_phase46_regressions.py`, `test_review_regressions.py`,
+    `test_impact_integration.py`, and `test_impact_unit.py` — exit 0,
+    **92 passed**, 0 failed, 122.31s.
+  - Frontend store: Vitest `impactStore.test.ts`, `ImpactPanel.test.tsx`,
+    and `websocketRevisions.test.ts` — **26 passed**.
+  - Browser: `npm run test:e2e` exit 0. `e2e/live-graph.mjs` **16/16**.
+    `e2e/impact-analysis.mjs` **10/10**.
+- **Next milestone:** Phase 6 step 5 — persist exact source ranges.
 
 ---
