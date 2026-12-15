@@ -14,15 +14,16 @@ import asyncio
 import statistics
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 
 # Add backend to path
 sys.path.insert(0, str(Path(__file__).parent.parent / "backend"))
 
 from graph_db.neo4j_client import Neo4jClient
 from merkle.hash_calculator import HashCalculator
+from parser.models import ModuleInfo, PackageInfo, Relationship
 from parser.project_parser import ProjectParser
 from utils.logger import configure_logging, get_logger
 
@@ -32,60 +33,68 @@ logger = get_logger("benchmark")
 T = TypeVar("T")
 
 
-def benchmark(name: str, func: Callable[[], T], iterations: int = 5) -> tuple[T, dict]:
+def benchmark(name: str, func: Callable[[], T], iterations: int = 5) -> tuple[T, dict[str, Any]]:
     """
     Benchmark a function.
 
     Returns:
         Tuple of (result, stats)
     """
-    times = []
-    result = None
+    if iterations < 1:
+        raise ValueError("iterations must be >= 1")
+    times: list[float] = []
+    result: T | None = None
 
-    for i in range(iterations):
+    for _i in range(iterations):
         start = time.perf_counter()
         result = func()
         elapsed = time.perf_counter() - start
         times.append(elapsed * 1000)  # Convert to ms
 
-    stats = {
+    stats: dict[str, Any] = {
         "name": name,
         "iterations": iterations,
         "min_ms": min(times),
         "max_ms": max(times),
         "mean_ms": statistics.mean(times),
         "median_ms": statistics.median(times),
-        "stdev_ms": statistics.stdev(times) if len(times) > 1 else 0,
+        "stdev_ms": statistics.stdev(times) if len(times) > 1 else 0.0,
     }
 
+    assert result is not None
     return result, stats
 
 
-async def benchmark_async(name: str, func: Callable, iterations: int = 5) -> tuple:
+async def benchmark_async(
+    name: str, func: Callable[[], Awaitable[T]], iterations: int = 5
+) -> tuple[T, dict[str, Any]]:
     """Async version of benchmark."""
-    times = []
-    result = None
+    if iterations < 1:
+        raise ValueError("iterations must be >= 1")
+    times: list[float] = []
+    result: T | None = None
 
-    for i in range(iterations):
+    for _i in range(iterations):
         start = time.perf_counter()
         result = await func()
         elapsed = time.perf_counter() - start
         times.append(elapsed * 1000)
 
-    stats = {
+    stats: dict[str, Any] = {
         "name": name,
         "iterations": iterations,
         "min_ms": min(times),
         "max_ms": max(times),
         "mean_ms": statistics.mean(times),
         "median_ms": statistics.median(times),
-        "stdev_ms": statistics.stdev(times) if len(times) > 1 else 0,
+        "stdev_ms": statistics.stdev(times) if len(times) > 1 else 0.0,
     }
 
+    assert result is not None
     return result, stats
 
 
-def print_stats(stats: dict) -> None:
+def print_stats(stats: dict[str, Any]) -> None:
     """Print benchmark statistics."""
     print(f"\n  {stats['name']}:")
     print(f"    Mean:   {stats['mean_ms']:.2f}ms")
@@ -125,8 +134,8 @@ async def run_benchmarks(codebase_path: Path) -> None:
     sample_limit = min(100, len(python_files))
     sample_errors: list[tuple[str, str]] = []
 
-    def parse_sample() -> list:
-        modules = []
+    def parse_sample() -> list[ModuleInfo]:
+        modules: list[ModuleInfo] = []
         sample_errors.clear()
         project_parser.errors.clear()
         for f in python_files[:sample_limit]:
@@ -139,7 +148,7 @@ async def run_benchmarks(codebase_path: Path) -> None:
                 sample_errors.append((str(f), str(exc)))
                 logger.error("sample_parse_failed", file=str(f), error=str(exc))
         for err in project_parser.errors:
-            sample_errors.append((str(err.get("file", "")), str(err.get("error", err))))
+            sample_errors.append((str(err), str(err)))
         return modules
 
     modules, stats = benchmark(
@@ -175,7 +184,7 @@ async def run_benchmarks(codebase_path: Path) -> None:
 
     # Benchmark: Relationship extraction (canonical ProjectParser pipeline)
     if len(modules) >= 2:
-        def extract_canonical() -> tuple:
+        def extract_canonical() -> tuple[list[PackageInfo], list[ModuleInfo], list[Relationship]]:
             project_parser = ProjectParser(codebase_path)
             return project_parser.ingest(modules)
 
@@ -202,7 +211,7 @@ async def run_benchmarks(codebase_path: Path) -> None:
         print_stats(stats)
 
         # Search query
-        async def search():
+        async def search() -> list[dict[str, Any]]:
             return await client.search_nodes("test", limit=50)
 
         _, stats = await benchmark_async("Search nodes", search)
