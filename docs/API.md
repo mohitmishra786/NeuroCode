@@ -249,6 +249,12 @@ revision moving for every bounded attempt, the endpoint returns **409**:
 Missing nodes are **404**. Project mismatches and malformed filters are
 **400**. Invalid depths are **422**.
 
+Each `path` edge keeps the direction stored in Neo4j (`source_id` to
+`target_id`). `traversal` is `forward` or `reverse`. `reverse` is how an
+incoming result walks a real `CONTAINS` or `DEFINES` edge from the owned
+symbol back to its container. Clients that join edges by assuming every
+next source is the previous target must follow `traversal` instead.
+
 ### GET /graph/impact/{node_id:path}
 Bounded incoming dependents and outgoing dependencies with edge-path evidence.
 
@@ -293,7 +299,8 @@ Bounded incoming dependents and outgoing dependencies with edge-path evidence.
         {
           "source_id": "impact::service.py::run",
           "target_id": "impact::repository.py::fetch",
-          "relationship_type": "CALLS"
+          "relationship_type": "CALLS",
+          "traversal": "forward"
         }
       ],
       "via_owned_symbol": null,
@@ -313,12 +320,14 @@ Bounded incoming dependents and outgoing dependencies with edge-path evidence.
         {
           "source_id": "impact::controller.py::handle",
           "target_id": "impact::service.py::run",
-          "relationship_type": "CALLS"
+          "relationship_type": "CALLS",
+          "traversal": "forward"
         },
         {
           "source_id": "impact::service.py::run",
           "target_id": "impact::repository.py::fetch",
-          "relationship_type": "CALLS"
+          "relationship_type": "CALLS",
+          "traversal": "forward"
         }
       ],
       "via_owned_symbol": null,
@@ -340,7 +349,8 @@ Bounded incoming dependents and outgoing dependencies with edge-path evidence.
         {
           "source_id": "impact::repository.py::fetch",
           "target_id": "impact::database.py::read",
-          "relationship_type": "CALLS"
+          "relationship_type": "CALLS",
+          "traversal": "forward"
         }
       ],
       "via_owned_symbol": null,
@@ -373,12 +383,14 @@ Bounded incoming dependents and outgoing dependencies with edge-path evidence.
         {
           "source_id": "impact::tests/test_service.py::test_run",
           "target_id": "impact::service.py::run",
-          "relationship_type": "CALLS"
+          "relationship_type": "CALLS",
+          "traversal": "forward"
         },
         {
           "source_id": "impact::service.py::run",
           "target_id": "impact::repository.py::fetch",
-          "relationship_type": "CALLS"
+          "relationship_type": "CALLS",
+          "traversal": "forward"
         }
       ],
       "via_owned_symbol": null,

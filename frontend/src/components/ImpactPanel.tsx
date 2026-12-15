@@ -11,6 +11,7 @@ import { useTreeStore, NODE_COLORS } from '@/stores/treeStore';
 import { useImpactStore } from '@/stores/impactStore';
 import {
     IMPACT_RELATIONSHIP_TYPES,
+    ImpactEdge,
     ImpactModuleSummary,
     ImpactNodeItem,
     ImpactRelationshipType,
@@ -32,6 +33,46 @@ function shortNodeLabel(nodeId: string): string {
     return parts.slice(1).join('::');
 }
 
+interface PathStep {
+    id: string;
+    arrowAfter?: string;
+}
+
+function edgeArrow(edge: ImpactEdge): string {
+    return edge.traversal === 'reverse'
+        ? `←[${edge.relationship_type}]—`
+        : `—[${edge.relationship_type}]→`;
+}
+
+/** Walk stored edges. A gap starts a new segment instead of inventing a hop. */
+function walkImpactPath(path: readonly ImpactEdge[]): PathStep[] {
+    const steps: PathStep[] = [];
+    for (const edge of path) {
+        const reverse = edge.traversal === 'reverse';
+        const start = reverse ? edge.target_id : edge.source_id;
+        const end = reverse ? edge.source_id : edge.target_id;
+        const arrow = edgeArrow(edge);
+        const previous = steps[steps.length - 1];
+        if (!previous || previous.id !== start) {
+            steps.push({ id: start, arrowAfter: arrow });
+        } else {
+            previous.arrowAfter = arrow;
+        }
+        steps.push({ id: end });
+    }
+    return steps;
+}
+
+function pathSequence(steps: readonly PathStep[]): string {
+    let text = '';
+    for (const step of steps) {
+        if (text) text += ' ';
+        text += shortNodeLabel(step.id);
+        if (step.arrowAfter) text += ` ${step.arrowAfter}`;
+    }
+    return text;
+}
+
 interface ImpactItemRowProps {
     readonly item: ImpactNodeItem;
     readonly isActivePath: boolean;
@@ -48,18 +89,8 @@ function ImpactItemRow({
     const location = formatLocation(item.file_path, item.line_number);
     const color = NODE_COLORS[item.type] || NODE_COLORS.unknown;
 
-    const pathNodes: Array<{ id: string; relAfter?: string }> = [];
-    if (item.path.length > 0) {
-        item.path.forEach((edge, idx) => {
-            if (idx === 0) {
-                pathNodes.push({ id: edge.source_id, relAfter: edge.relationship_type });
-            }
-            pathNodes.push({
-                id: edge.target_id,
-                relAfter: idx + 1 < item.path.length ? item.path[idx + 1]?.relationship_type : undefined,
-            });
-        });
-    }
+    const pathNodes = walkImpactPath(item.path);
+    const sequence = pathSequence(pathNodes);
 
     return (
         <li
@@ -86,7 +117,7 @@ function ImpactItemRow({
             <div className="impact-item-reason">{item.reason}</div>
 
             {pathNodes.length > 0 && (
-                <div className="impact-path" aria-label={`Dependency path for ${item.name}`}>
+                <div className="impact-path" role="group" aria-label={sequence}>
                     <button
                         type="button"
                         className="impact-path-highlight-btn"
@@ -107,10 +138,8 @@ function ImpactItemRow({
                                 >
                                     {shortNodeLabel(step.id)}
                                 </button>
-                                {step.relAfter && (
-                                    <span className="impact-path-edge" aria-hidden="true">
-                                        —[{step.relAfter}]→
-                                    </span>
+                                {step.arrowAfter && (
+                                    <span className="impact-path-edge">{step.arrowAfter}</span>
                                 )}
                             </span>
                         ))}

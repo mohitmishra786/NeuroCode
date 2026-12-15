@@ -19,7 +19,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 from pydantic import BaseModel, Field
 
@@ -82,11 +82,19 @@ class ImpactRetryableError(Exception):
 
 
 class ImpactEdge(BaseModel):
-    """Actual directed edge stored in Neo4j."""
+    """Stored Neo4j edge and the direction a returned path walks it.
+
+    ``source_id`` and ``target_id`` always match the relationship stored in
+    the graph. ``traversal`` is ``forward`` when the path walks source to
+    target and ``reverse`` when it walks target to source. Ownership edges
+    stay stored as container to symbol; a caller path walks them in reverse
+    so the owned symbol appears once and the container is still visible.
+    """
 
     source_id: str
     target_id: str
     relationship_type: str
+    traversal: Literal["forward", "reverse"] = "forward"
 
 
 class ImpactTargetNode(BaseModel):
@@ -343,6 +351,13 @@ def _edge_tuple(edges: tuple[ImpactEdge, ...]) -> tuple[tuple[str, str, str], ..
     return tuple((e.source_id, e.target_id, e.relationship_type) for e in edges)
 
 
+def _ownership_walk(edges: tuple[ImpactEdge, ...], *, reverse: bool) -> list[ImpactEdge]:
+    """Return ownership edges in walk order without swapping their endpoints."""
+    if not reverse:
+        return list(edges)
+    return [edge.model_copy(update={"traversal": "reverse"}) for edge in reversed(edges)]
+
+
 def _format_reason(
     direction: str,
     target_name: str,
@@ -586,9 +601,15 @@ class ImpactAnalysisService:
                 visited.add(neighbor_id)
 
                 if direction == "incoming":
-                    full_path = list(cand.dep_edges) + list(cand.ownership_edges)
+                    # Dependency edges already end on the owned symbol.
+                    # Walk containment from that symbol back to the container.
+                    full_path = list(cand.dep_edges) + _ownership_walk(
+                        cand.ownership_edges, reverse=True
+                    )
                 else:
-                    full_path = list(cand.ownership_edges) + list(cand.dep_edges)
+                    full_path = _ownership_walk(cand.ownership_edges, reverse=False) + list(
+                        cand.dep_edges
+                    )
 
                 dep_rel_types = [e.relationship_type for e in cand.dep_edges]
                 node_type = _labels_to_type(cand.record.get("labels"))

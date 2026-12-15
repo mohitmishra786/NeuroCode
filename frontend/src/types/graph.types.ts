@@ -380,6 +380,8 @@ export interface ImpactEdge {
     readonly source_id: string;
     readonly target_id: string;
     readonly relationship_type: string;
+    /** Omitted or `forward` walks source to target. `reverse` walks target to source. */
+    readonly traversal?: 'forward' | 'reverse';
 }
 
 export interface ImpactTargetNode {

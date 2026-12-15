@@ -30,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Impact paths no longer join ownership onto the previous target:**
+  returned edges keep the stored `CONTAINS` direction. Incoming results walk
+  that edge in `reverse` so the chain is caller, owned symbol, then container,
+  and the symbol appears once. Outgoing results walk ownership forward.
 - **Impact reads no longer mix revisions:** a Neo4j read transaction does not
   freeze the graph. Impact, callers, callees, dependency-path, and
   affected-tests queries re-check the project revision after the last lookup,

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import { ImpactPanel } from '@/components/ImpactPanel';
 import { useImpactStore } from '@/stores/impactStore';
 import { useTreeStore, TreeNode } from '@/stores/treeStore';
@@ -372,5 +372,184 @@ describe('ImpactPanel', () => {
         expect(useImpactStore.getState().isLoading).toBe(false);
         expect(useImpactStore.getState().isStale).toBe(true);
         expect(useImpactStore.getState().projectRevisions.impact).toBe(2);
+    });
+
+    it('does not draw a stored CONTAINS edge as a self-loop on the callee', async () => {
+        const moduleNode = makeNode({
+            id: 'impact::repository.py',
+            name: 'repository',
+            type: 'module',
+            qualifiedName: 'repository',
+        });
+        useTreeStore.setState({
+            selectedNodeId: moduleNode.id,
+            nodeCache: new Map([[moduleNode.id, moduleNode]]),
+        });
+        vi.spyOn(api, 'getImpact').mockResolvedValue(
+            makeImpactPayload({
+                node: {
+                    id: 'impact::repository.py',
+                    name: 'repository',
+                    type: 'module',
+                    qualified_name: 'repository',
+                    file_path: 'repository.py',
+                    line_number: 1,
+                },
+                incoming: [
+                    {
+                        id: 'impact::service.py::run',
+                        name: 'run',
+                        type: 'function',
+                        qualified_name: 'service.run',
+                        file_path: 'service.py',
+                        line_number: 4,
+                        depth: 1,
+                        relationship_types: ['CALLS'],
+                        path: [
+                            {
+                                source_id: 'impact::service.py::run',
+                                target_id: 'impact::repository.py::fetch',
+                                relationship_type: 'CALLS',
+                            },
+                            {
+                                source_id: 'impact::repository.py',
+                                target_id: 'impact::repository.py::fetch',
+                                relationship_type: 'CONTAINS',
+                            },
+                        ],
+                        reason: 'Calls repository.fetch (depth 1)',
+                        confidence: 'confirmed',
+                    },
+                ],
+                outgoing: [],
+                affected_modules: [],
+                affected_tests: [],
+                total_incoming: 1,
+                total_outgoing: 0,
+            }),
+        );
+
+        render(<ImpactPanel />);
+        fireEvent.click(screen.getByRole('button', { name: /Analyze impact/i }));
+        const path = await screen.findByRole('group', { name: /service.py::run/ });
+        const text = path.getAttribute('aria-label') ?? '';
+        expect(text).not.toContain('repository.py::fetch —[CONTAINS]→ repository.py::fetch');
+        expect(text).toContain('repository.py —[CONTAINS]→ repository.py::fetch');
+        expect(within(path).getByRole('button', { name: 'repository.py' })).toBeInTheDocument();
+    });
+
+    it('renders one chain with a reverse ownership arrow', async () => {
+        const moduleNode = makeNode({
+            id: 'impact::repository.py',
+            name: 'repository',
+            type: 'module',
+            qualifiedName: 'repository',
+        });
+        const focusSpy = vi.fn().mockResolvedValue(undefined);
+        useTreeStore.setState({
+            selectedNodeId: moduleNode.id,
+            nodeCache: new Map([[moduleNode.id, moduleNode]]),
+            focusNode: focusSpy,
+        });
+        vi.spyOn(api, 'getImpact').mockResolvedValue(
+            makeImpactPayload({
+                node: {
+                    id: 'impact::repository.py',
+                    name: 'repository',
+                    type: 'module',
+                    qualified_name: 'repository',
+                    file_path: 'repository.py',
+                    line_number: 1,
+                },
+                incoming: [
+                    {
+                        id: 'impact::service.py::run',
+                        name: 'run',
+                        type: 'function',
+                        qualified_name: 'service.run',
+                        file_path: 'service.py',
+                        line_number: 4,
+                        depth: 1,
+                        relationship_types: ['CALLS'],
+                        path: [
+                            {
+                                source_id: 'impact::service.py::run',
+                                target_id: 'impact::repository.py::fetch',
+                                relationship_type: 'CALLS',
+                                traversal: 'forward',
+                            },
+                            {
+                                source_id: 'impact::repository.py',
+                                target_id: 'impact::repository.py::fetch',
+                                relationship_type: 'CONTAINS',
+                                traversal: 'reverse',
+                            },
+                        ],
+                        reason: 'Calls repository.fetch (depth 1)',
+                        confidence: 'confirmed',
+                    },
+                ],
+                outgoing: [
+                    {
+                        id: 'impact::database.py::read',
+                        name: 'read',
+                        type: 'function',
+                        qualified_name: 'database.read',
+                        file_path: 'database.py',
+                        line_number: 1,
+                        depth: 1,
+                        relationship_types: ['CALLS'],
+                        path: [
+                            {
+                                source_id: 'impact::repository.py',
+                                target_id: 'impact::repository.py::fetch',
+                                relationship_type: 'CONTAINS',
+                                traversal: 'forward',
+                            },
+                            {
+                                source_id: 'impact::repository.py::fetch',
+                                target_id: 'impact::database.py::read',
+                                relationship_type: 'CALLS',
+                                traversal: 'forward',
+                            },
+                        ],
+                        reason: 'Called by repository.fetch (depth 1)',
+                        confidence: 'confirmed',
+                    },
+                ],
+                affected_modules: [],
+                affected_tests: [],
+                total_incoming: 1,
+                total_outgoing: 1,
+            }),
+        );
+
+        render(<ImpactPanel />);
+        fireEvent.click(screen.getByRole('button', { name: /Analyze impact/i }));
+
+        const incomingName =
+            'service.py::run —[CALLS]→ repository.py::fetch ←[CONTAINS]— repository.py';
+        const outgoingName =
+            'repository.py —[CONTAINS]→ repository.py::fetch —[CALLS]→ database.py::read';
+        const incoming = await screen.findByRole('group', { name: incomingName });
+        expect(incoming.getAttribute('aria-label')).toBe(incomingName);
+        expect(incoming.textContent).not.toContain(
+            'repository.py::fetch —[CONTAINS]→ repository.py::fetch',
+        );
+        const outgoing = screen.getByRole('group', { name: outgoingName });
+        expect(outgoing.getAttribute('aria-label')).toBe(outgoingName);
+
+        fireEvent.click(within(incoming).getByRole('button', { name: 'repository.py::fetch' }));
+        expect(focusSpy).toHaveBeenCalledWith('impact::repository.py::fetch');
+        fireEvent.click(within(incoming).getByRole('button', { name: 'repository.py' }));
+        expect(focusSpy).toHaveBeenCalledWith('impact::repository.py');
+        fireEvent.click(within(incoming).getByRole('button', { name: 'service.py::run' }));
+        expect(focusSpy).toHaveBeenCalledWith('impact::service.py::run');
+
+        fireEvent.click(within(incoming).getByRole('button', { name: 'Path:' }));
+        const focused = useImpactStore.getState().focusedEdgePairs;
+        expect(focused.has('impact::service.py::run->impact::repository.py::fetch')).toBe(true);
+        expect(focused.has('impact::repository.py->impact::repository.py::fetch')).toBe(true);
+        expect(focused.has('impact::repository.py::fetch->impact::repository.py::fetch')).toBe(false);
     });
 });

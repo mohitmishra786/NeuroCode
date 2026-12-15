@@ -4,7 +4,11 @@
   "contract": {
     "semantics": "static_reachability",
     "disclaimer": "Results indicate statically reachable dependents and dependencies via confirmed graph edges; they never predict definite runtime breakage.",
-    "supported_relationships": ["CALLS", "IMPORTS", "INHERITS"],
+    "supported_relationships": [
+      "CALLS",
+      "IMPORTS",
+      "INHERITS"
+    ],
     "stored_edge_directions": {
       "CALLS": "caller -> callee",
       "IMPORTS": "importing_module -> target (Module|Package|Class|Function|Variable)",
@@ -13,16 +17,21 @@
       "DEFINES": "container -> variable (structural only)"
     },
     "ownership_expansion": {
-      "applies_to": ["Module", "Class"],
+      "applies_to": [
+        "Module",
+        "Class"
+      ],
       "rule": "When the selected start node is a Module or Class, seed traversal with the start node plus its owned descendants via CONTAINS/DEFINES. Never traverse CONTAINS/DEFINES mid-traversal from reached nodes, so sibling symbols sharing a container are never treated as callers or callees.",
-      "depth_effect": "Ownership CONTAINS/DEFINES steps do not increment dependency depth (depth counts only CALLS/IMPORTS/INHERITS hops from/to the seed set). When a path traverses through an owned symbol, the actual CONTAINS/DEFINES edge is included in the returned path and explained in via_owned_symbol / explanation.",
+      "depth_effect": "Ownership CONTAINS/DEFINES steps do not increment dependency depth (depth counts only CALLS/IMPORTS/INHERITS hops from/to the seed set). When a path traverses through an owned symbol, the actual CONTAINS/DEFINES edge is included with its stored endpoints. traversal is forward (source to target) or reverse (target to source). Incoming paths walk ownership in reverse so the owned symbol appears once between the caller and the container. Outgoing paths walk ownership forward, then the dependency. A reverse traversal is not a stored backwards edge. via_owned_symbol names the owned anchor.",
       "start_exclusion": "The start node (and for container selections, its owned seed symbols) is excluded from its own impact results."
     },
     "tie_breaking": "Each reachable node appears once at its minimum dependency depth. Ties among equally short paths are broken deterministically by lexicographical ordering of canonical node IDs and edge types along the path. Results are ordered by (depth, id)."
   },
   "repository_fetch_calls_only": {
     "start_id": "impact::repository.py::fetch",
-    "relationships": ["CALLS"],
+    "relationships": [
+      "CALLS"
+    ],
     "incoming_depth_1": [
       {
         "id": "impact::service.py::run",
@@ -31,7 +40,8 @@
           {
             "source_id": "impact::service.py::run",
             "target_id": "impact::repository.py::fetch",
-            "relationship_type": "CALLS"
+            "relationship_type": "CALLS",
+            "traversal": "forward"
           }
         ]
       }
@@ -44,7 +54,8 @@
           {
             "source_id": "impact::service.py::run",
             "target_id": "impact::repository.py::fetch",
-            "relationship_type": "CALLS"
+            "relationship_type": "CALLS",
+            "traversal": "forward"
           }
         ]
       },
@@ -55,12 +66,14 @@
           {
             "source_id": "impact::controller.py::handle",
             "target_id": "impact::service.py::run",
-            "relationship_type": "CALLS"
+            "relationship_type": "CALLS",
+            "traversal": "forward"
           },
           {
             "source_id": "impact::service.py::run",
             "target_id": "impact::repository.py::fetch",
-            "relationship_type": "CALLS"
+            "relationship_type": "CALLS",
+            "traversal": "forward"
           }
         ]
       },
@@ -71,12 +84,14 @@
           {
             "source_id": "impact::tests/test_service.py::test_run",
             "target_id": "impact::service.py::run",
-            "relationship_type": "CALLS"
+            "relationship_type": "CALLS",
+            "traversal": "forward"
           },
           {
             "source_id": "impact::service.py::run",
             "target_id": "impact::repository.py::fetch",
-            "relationship_type": "CALLS"
+            "relationship_type": "CALLS",
+            "traversal": "forward"
           }
         ]
       }
@@ -89,7 +104,8 @@
           {
             "source_id": "impact::repository.py::fetch",
             "target_id": "impact::database.py::read",
-            "relationship_type": "CALLS"
+            "relationship_type": "CALLS",
+            "traversal": "forward"
           }
         ]
       }
@@ -102,12 +118,14 @@
           {
             "source_id": "impact::tests/test_service.py::test_run",
             "target_id": "impact::service.py::run",
-            "relationship_type": "CALLS"
+            "relationship_type": "CALLS",
+            "traversal": "forward"
           },
           {
             "source_id": "impact::service.py::run",
             "target_id": "impact::repository.py::fetch",
-            "relationship_type": "CALLS"
+            "relationship_type": "CALLS",
+            "traversal": "forward"
           }
         ]
       }
@@ -124,7 +142,10 @@
   },
   "repository_fetch_calls_and_imports": {
     "start_id": "impact::repository.py::fetch",
-    "relationships": ["CALLS", "IMPORTS"],
+    "relationships": [
+      "CALLS",
+      "IMPORTS"
+    ],
     "incoming_depth_1_ids": [
       "impact::service.py",
       "impact::service.py::run"
@@ -142,7 +163,9 @@
   "shortest_path_handle_to_read": {
     "from_id": "impact::controller.py::handle",
     "to_id": "impact::database.py::read",
-    "relationships": ["CALLS"],
+    "relationships": [
+      "CALLS"
+    ],
     "depth": 3,
     "node_ids": [
       "impact::controller.py::handle",
@@ -154,33 +177,40 @@
       {
         "source_id": "impact::controller.py::handle",
         "target_id": "impact::service.py::run",
-        "relationship_type": "CALLS"
+        "relationship_type": "CALLS",
+        "traversal": "forward"
       },
       {
         "source_id": "impact::service.py::run",
         "target_id": "impact::repository.py::fetch",
-        "relationship_type": "CALLS"
+        "relationship_type": "CALLS",
+        "traversal": "forward"
       },
       {
         "source_id": "impact::repository.py::fetch",
         "target_id": "impact::database.py::read",
-        "relationship_type": "CALLS"
+        "relationship_type": "CALLS",
+        "traversal": "forward"
       }
     ]
   },
   "diamond_tie_breaking": {
     "start_id": "impact::diamond_bottom.py::sink",
-    "relationships": ["CALLS"],
+    "relationships": [
+      "CALLS"
+    ],
     "incoming_depth_2_entry_path": [
       {
         "source_id": "impact::diamond_top.py::entry",
         "target_id": "impact::diamond_left.py::left_step",
-        "relationship_type": "CALLS"
+        "relationship_type": "CALLS",
+        "traversal": "forward"
       },
       {
         "source_id": "impact::diamond_left.py::left_step",
         "target_id": "impact::diamond_bottom.py::sink",
-        "relationship_type": "CALLS"
+        "relationship_type": "CALLS",
+        "traversal": "forward"
       }
     ],
     "shortest_path_top_to_bottom": {
@@ -192,26 +222,46 @@
   },
   "cycle_termination": {
     "start_id": "impact::cycle_a.py::ping",
-    "relationships": ["CALLS"],
+    "relationships": [
+      "CALLS"
+    ],
     "max_depth": 5,
-    "incoming_ids": ["impact::cycle_b.py::pong"],
-    "outgoing_ids": ["impact::cycle_b.py::pong"]
+    "incoming_ids": [
+      "impact::cycle_b.py::pong"
+    ],
+    "outgoing_ids": [
+      "impact::cycle_b.py::pong"
+    ]
   },
   "imported_alias_and_same_name_disambiguation": {
     "start_id": "impact::helpers.py::fetch",
-    "relationships": ["CALLS"],
-    "incoming_depth_1_ids": ["impact::alias_user.py::run_aliased"],
-    "excluded_ids": ["impact::service.py::run", "impact::repository.py::fetch"]
+    "relationships": [
+      "CALLS"
+    ],
+    "incoming_depth_1_ids": [
+      "impact::alias_user.py::run_aliased"
+    ],
+    "excluded_ids": [
+      "impact::service.py::run",
+      "impact::repository.py::fetch"
+    ]
   },
   "inheritance": {
     "start_id": "impact::models.py::BaseRepo",
-    "relationships": ["INHERITS"],
-    "incoming_depth_1_ids": ["impact::models.py::SqlRepo"],
+    "relationships": [
+      "INHERITS"
+    ],
+    "incoming_depth_1_ids": [
+      "impact::models.py::SqlRepo"
+    ],
     "outgoing_depth_1_ids": []
   },
   "class_ownership_expansion": {
     "start_id": "impact::models.py::SqlRepo",
-    "relationships": ["CALLS", "INHERITS"],
+    "relationships": [
+      "CALLS",
+      "INHERITS"
+    ],
     "incoming_depth_1_ids": [
       "impact::model_user.py::open_repo"
     ],
@@ -225,7 +275,9 @@
   },
   "module_ownership_expansion": {
     "start_id": "impact::repository.py",
-    "relationships": ["CALLS"],
+    "relationships": [
+      "CALLS"
+    ],
     "incoming_depth_1": [
       {
         "id": "impact::service.py::run",
@@ -235,12 +287,14 @@
           {
             "source_id": "impact::service.py::run",
             "target_id": "impact::repository.py::fetch",
-            "relationship_type": "CALLS"
+            "relationship_type": "CALLS",
+            "traversal": "forward"
           },
           {
             "source_id": "impact::repository.py",
             "target_id": "impact::repository.py::fetch",
-            "relationship_type": "CONTAINS"
+            "relationship_type": "CONTAINS",
+            "traversal": "reverse"
           }
         ]
       }
@@ -254,12 +308,14 @@
           {
             "source_id": "impact::repository.py",
             "target_id": "impact::repository.py::fetch",
-            "relationship_type": "CONTAINS"
+            "relationship_type": "CONTAINS",
+            "traversal": "forward"
           },
           {
             "source_id": "impact::repository.py::fetch",
             "target_id": "impact::database.py::read",
-            "relationship_type": "CALLS"
+            "relationship_type": "CALLS",
+            "traversal": "forward"
           }
         ]
       }

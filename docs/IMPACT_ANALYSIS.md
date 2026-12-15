@@ -39,8 +39,14 @@ When the selected starting node is a **Module** or a **Class**:
    increment `depth`, so direct callers of a class method still appear at
    `depth = 1` when inspecting the owning class or module.
 4. **Path explanation:** When an impact path enters or leaves through an owned
-   symbol, the actual directed `CONTAINS`/`DEFINES` edge(s) are included in the
-   returned `path` array and `via_owned_symbol` identifies the owned anchor.
+   symbol, the returned `path` includes the real `CONTAINS`/`DEFINES` edges
+   with their stored endpoints (`container -> symbol`). Each edge has
+   `traversal`: `forward` walks source to target, and `reverse` walks target
+   to source. Incoming paths walk ownership in reverse so the chain is
+   `caller —CALLS→ symbol ←CONTAINS— container` and the symbol appears once.
+   Outgoing paths walk ownership forward, then the dependency. The response
+   never stores a backwards containment edge. `via_owned_symbol` identifies
+   the owned anchor. `depth` still counts only dependency hops.
 5. **Start exclusion:** The starting node (and, for container selections, its
    owned seed symbols) is excluded from its own impact results.
 

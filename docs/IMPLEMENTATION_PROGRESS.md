@@ -806,8 +806,23 @@ Blocked / Deferred (with justification).
     Vitest `impactStore.test.ts`, `ImpactPanel.test.tsx`, and
     `websocketRevisions.test.ts` — **23 passed**. `tsc -p tsconfig.app.json`
     clean.
-- **Steps 3–4:** Pending.
-- **Next milestone:** Step 3 — display ownership and dependency evidence
-  without concatenating those edges into one forward path.
+- **Step 3 — ownership and dependency paths:** Verified.
+  - **Reproduced before the fix:** selecting `one::library.py` returned
+    `CALLS` `caller.py::run -> library.py::helper` followed by `CONTAINS`
+    `library.py -> library.py::helper`. Walking both edges forward leaves
+    the chain on the helper and then starts at the module, which the panel
+    drew as `helper —[CONTAINS]→ helper`.
+  - **Fix:** path edges keep stored endpoints and carry `traversal`
+    (`forward` or `reverse`). Incoming ownership is walked from the symbol
+    back to the container. The panel renders that arrow and does not invent
+    a hop when two edges do not meet.
+  - **Checks:** `ruff` and `mypy` on `impact_service.py`.
+    `pytest tests/test_impact_integration.py::TestImpactIntegration::test_ownership_path_keeps_stored_directions_and_one_chain`
+    and `test_hand_reviewed_fixture_expectations` against Neo4j 5.26.
+    Vitest `ImpactPanel.test.tsx`. Chromium `e2e/impact-analysis.mjs`
+    asserts the exact node and arrow sequence.
+- **Step 4:** Pending.
+- **Next milestone:** Step 4 — report incomplete ownership traversal when a
+  module's owned symbols exceed the ownership depth.
 
 ---

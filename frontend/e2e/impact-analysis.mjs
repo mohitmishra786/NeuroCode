@@ -281,6 +281,29 @@ async function main() {
     null,
     { timeout: 5000 },
   );
+
+  // Module selection: the caller, the owned function, and the module, once.
+  await selectViaKeyboard(page, scoped('repository.py'));
+  await page.click('.impact-panel button.impact-btn-primary');
+  const ownerIncoming =
+    'service.py::run —[CALLS]→ repository.py::fetch ←[CONTAINS]— repository.py';
+  const ownerOutgoing =
+    'repository.py —[CONTAINS]→ repository.py::fetch —[CALLS]→ database.py::read';
+  await page.getByRole('group', { name: ownerIncoming, exact: true }).waitFor({ timeout: 10000 });
+  await page.getByRole('group', { name: ownerOutgoing, exact: true }).waitFor({ timeout: 10000 });
+  const ownerNodes = await page.getByRole('group', { name: ownerIncoming, exact: true })
+    .locator('.impact-path-node')
+    .evaluateAll((els) => els.map((el) => el.getAttribute('title')));
+  check(
+    'module path shows run calls fetch and repository owns fetch',
+    JSON.stringify(ownerNodes) === JSON.stringify([
+      scoped('service.py::run'),
+      scoped('repository.py::fetch'),
+      scoped('repository.py'),
+    ]),
+    JSON.stringify(ownerNodes),
+  );
+
   await selectViaKeyboard(page, scoped('database.py'));
   const infoHeader = await page.locator('.node-info-name').innerText();
   check('clear removes analysis and explorer remains usable', infoHeader === 'database', infoHeader);

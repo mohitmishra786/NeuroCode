@@ -805,3 +805,143 @@ class TestImpactIntegration:
             assert shifted.path == []
         finally:
             await writer.close()
+
+    async def test_ownership_path_keeps_stored_directions_and_one_chain(
+        self, impact_client: Neo4jClient, tmp_path: Path
+    ) -> None:
+        """Module impact must show the call and the real CONTAINS edges.
+
+        The caller and the owning module both meet at the helper. Walking
+        every returned edge in its traversal direction is continuous, the
+        helper appears once, and no CONTAINS edge is stored backwards.
+        """
+        root = tmp_path / "owned"
+        root.mkdir()
+        (root / "leaf.py").write_text("def read() -> int:\n    return 1\n")
+        (root / "library.py").write_text(
+            "from leaf import read\n\n\n"
+            "def helper() -> int:\n"
+            "    return read()\n\n\n"
+            "def unused() -> int:\n"
+            "    return 0\n\n\n"
+            "class Outer:\n"
+            "    class Inner:\n"
+            "        def method(self) -> int:\n"
+            "            return read()\n"
+        )
+        (root / "caller.py").write_text(
+            "from library import helper\n"
+            "from library import Outer\n\n\n"
+            "def run() -> int:\n"
+            "    return helper()\n\n\n"
+            "def call_method() -> int:\n"
+            "    return Outer.Inner.method()\n"
+        )
+        (root / "mid.py").write_text(
+            "from caller import run\n\n\n"
+            "def entry() -> int:\n"
+            "    return run()\n"
+        )
+        await graph.parse_codebase(
+            graph.ParseRequest(path=str(root), project="one"),
+            BackgroundTasks(),
+            impact_client,
+        )
+
+        module_id = "one::library.py"
+        helper_id = "one::library.py::helper"
+        method_id = "one::library.py::Outer::Inner::method"
+        caller_id = "one::caller.py::run"
+        method_caller_id = "one::caller.py::call_method"
+        entry_id = "one::mid.py::entry"
+        read_id = "one::leaf.py::read"
+        unused_id = "one::library.py::unused"
+
+        result = await impact_service.analyze_impact(
+            impact_client, module_id, max_depth=2, relationships="CALLS"
+        )
+        by_id = {item.id: item for item in result.incoming}
+        assert unused_id not in by_id
+        assert unused_id not in {item.id for item in result.outgoing}
+
+        run_item = by_id[caller_id]
+        assert run_item.depth == 1
+        assert _walk_impact_path(run_item.path) == [caller_id, helper_id, module_id]
+        assert [edge.relationship_type for edge in run_item.path] == ["CALLS", "CONTAINS"]
+        assert run_item.path[1].source_id == module_id
+        assert run_item.path[1].target_id == helper_id
+        assert run_item.path[1].traversal == "reverse"
+
+        method_item = by_id[method_caller_id]
+        assert method_item.depth == 1
+        assert _walk_impact_path(method_item.path) == [
+            method_caller_id,
+            method_id,
+            "one::library.py::Outer::Inner",
+            "one::library.py::Outer",
+            module_id,
+        ]
+        assert [edge.relationship_type for edge in method_item.path] == [
+            "CALLS",
+            "CONTAINS",
+            "CONTAINS",
+            "CONTAINS",
+        ]
+        assert all(edge.traversal == "reverse" for edge in method_item.path[1:])
+        assert all(edge.source_id != edge.target_id for edge in method_item.path)
+
+        entry_item = by_id[entry_id]
+        assert entry_item.depth == 2
+        assert _walk_impact_path(entry_item.path) == [
+            entry_id,
+            caller_id,
+            helper_id,
+            module_id,
+        ]
+
+        direct = await impact_service.analyze_impact(
+            impact_client, helper_id, max_depth=1, relationships="CALLS"
+        )
+        direct_caller = next(item for item in direct.incoming if item.id == caller_id)
+        assert _walk_impact_path(direct_caller.path) == [caller_id, helper_id]
+        assert [edge.relationship_type for edge in direct_caller.path] == ["CALLS"]
+        assert direct_caller.path[0].traversal == "forward"
+
+        outgoing = next(item for item in result.outgoing if item.id == read_id)
+        assert outgoing.depth == 1
+        assert _walk_impact_path(outgoing.path) == [module_id, helper_id, read_id]
+        assert [edge.relationship_type for edge in outgoing.path] == ["CONTAINS", "CALLS"]
+        assert all(edge.traversal == "forward" for edge in outgoing.path)
+
+        for edge in (*run_item.path, *method_item.path, *outgoing.path):
+            rows = await impact_client.execute_query(
+                "MATCH (a {id: $src})-[r]->(b {id: $dst}) "
+                "WHERE type(r) = $rel RETURN count(r) AS n",
+                {
+                    "src": edge.source_id,
+                    "dst": edge.target_id,
+                    "rel": edge.relationship_type,
+                },
+            )
+            assert rows[0]["n"] >= 1
+            if edge.relationship_type == "CONTAINS":
+                swapped = await impact_client.execute_query(
+                    "MATCH (a {id: $src})-[r:CONTAINS]->(b {id: $dst}) RETURN count(r) AS n",
+                    {"src": edge.target_id, "dst": edge.source_id},
+                )
+                assert swapped[0]["n"] == 0
+
+
+def _walk_impact_path(path: list[Any]) -> list[str]:
+    """Walk stored edges. Reverse is a display direction, not a new edge."""
+    nodes: list[str] = []
+    for index, edge in enumerate(path):
+        traversal = getattr(edge, "traversal", "forward")
+        start = edge.source_id if traversal == "forward" else edge.target_id
+        end = edge.target_id if traversal == "forward" else edge.source_id
+        if index == 0:
+            nodes.append(start)
+        else:
+            assert nodes[-1] == start
+        nodes.append(end)
+    return nodes
