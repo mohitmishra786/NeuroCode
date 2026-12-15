@@ -17,6 +17,12 @@ import {
     DependencyPathResponse,
     AffectedTestsResponse,
     SourceExcerpt,
+    ProjectsListResponse,
+    GitRefsResponse,
+    GitCompareRequest,
+    GitCompareResponse,
+    GitSourceRequest,
+    GitSourceExcerpt,
     isValidApiNode,
     isValidSearchResponse,
     isValidRootNodesResponse,
@@ -129,6 +135,58 @@ async function fetchJson<T>(
 
     const json = JSON.parse(text);
     return json as T;
+}
+
+async function fetchNoStoreJson<T>(
+    url: string,
+    fallbackErrorMessage: string,
+    options?: RequestInit & { signal?: AbortSignal },
+): Promise<T> {
+    const response = await fetch(url, {
+        ...options,
+        signal: options?.signal,
+        cache: 'no-store',
+        headers: {
+            Accept: 'application/json',
+            ...(options?.body ? { 'Content-Type': 'application/json' } : {}),
+            ...options?.headers,
+        },
+    });
+    const raw = await response.text();
+    let payload: {
+        detail?: string;
+        message?: string;
+        error?: {
+            code?: string;
+            message?: string;
+            retryable?: boolean;
+            revision?: number;
+            project?: string;
+            relative_path?: string;
+        };
+    } = {};
+    if (raw) {
+        try {
+            payload = JSON.parse(raw) as typeof payload;
+        } catch {
+            payload = {};
+        }
+    }
+    if (!response.ok) {
+        const error = payload.error;
+        throw new ApiError(
+            response.status,
+            error?.message || payload.message || payload.detail || fallbackErrorMessage,
+            {
+                code: error?.code,
+                retryable: error?.retryable === true,
+                revision: error?.revision,
+                project: error?.project,
+                relativePath: error?.relative_path,
+            },
+        );
+    }
+    return (raw ? JSON.parse(raw) : {}) as T;
 }
 
 function apiNodeToGraphNode(node: ApiNode, isExpanded = false): GraphNode {
@@ -489,47 +547,58 @@ export const api = {
         if (options?.expectedRevision !== undefined) {
             params.set('expected_revision', String(options.expectedRevision));
         }
-        const response = await fetch(
+        return fetchNoStoreJson<SourceExcerpt>(
             `${API_BASE}/graph/source/${encodedId}?${params.toString()}`,
+            'Source request failed',
+            { signal: options?.signal },
+        );
+    },
+
+    async getProjects(signal?: AbortSignal): Promise<ProjectsListResponse> {
+        return fetchNoStoreJson<ProjectsListResponse>(
+            `${API_BASE}/graph/projects`,
+            'Failed to load indexed projects',
+            { signal },
+        );
+    },
+
+    async getGitRefs(project: string, signal?: AbortSignal): Promise<GitRefsResponse> {
+        const params = new URLSearchParams({ project });
+        return fetchNoStoreJson<GitRefsResponse>(
+            `${API_BASE}/graph/git/refs?${params.toString()}`,
+            'Failed to load Git refs',
+            { signal },
+        );
+    },
+
+    async compareGit(
+        request: GitCompareRequest,
+        signal?: AbortSignal,
+    ): Promise<GitCompareResponse> {
+        return fetchNoStoreJson<GitCompareResponse>(
+            `${API_BASE}/graph/git/compare`,
+            'Git comparison failed',
             {
-                signal: options?.signal,
-                cache: 'no-store',
-                headers: { Accept: 'application/json' },
+                method: 'POST',
+                body: JSON.stringify(request),
+                signal,
             },
         );
-        const raw = await response.text();
-        let payload: {
-            error?: {
-                code?: string;
-                message?: string;
-                retryable?: boolean;
-                revision?: number;
-                project?: string;
-                relative_path?: string;
-            };
-        } = {};
-        if (raw) {
-            try {
-                payload = JSON.parse(raw) as typeof payload;
-            } catch {
-                payload = {};
-            }
-        }
-        if (!response.ok) {
-            const error = payload.error;
-            throw new ApiError(
-                response.status,
-                error?.message || 'Source request failed',
-                {
-                    code: error?.code,
-                    retryable: error?.retryable === true,
-                    revision: error?.revision,
-                    project: error?.project,
-                    relativePath: error?.relative_path,
-                },
-            );
-        }
-        return JSON.parse(raw) as SourceExcerpt;
+    },
+
+    async getGitSource(
+        request: GitSourceRequest,
+        signal?: AbortSignal,
+    ): Promise<GitSourceExcerpt> {
+        return fetchNoStoreJson<GitSourceExcerpt>(
+            `${API_BASE}/graph/git/source`,
+            'Comparison source request failed',
+            {
+                method: 'POST',
+                body: JSON.stringify(request),
+                signal,
+            },
+        );
     },
 };
 

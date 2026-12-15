@@ -9,12 +9,15 @@ import { useSourceStore } from '@/stores/sourceStore';
 export function SourcePanel() {
     const nodeId = useSourceStore((state) => state.nodeId);
     const excerpt = useSourceStore((state) => state.excerpt);
+    const gitTarget = useSourceStore((state) => state.gitTarget);
+    const gitExcerpt = useSourceStore((state) => state.gitExcerpt);
     const isLoading = useSourceStore((state) => state.isLoading);
     const error = useSourceStore((state) => state.error);
     const isStale = useSourceStore((state) => state.isStale);
     const checkoutRoot = useSourceStore((state) => state.checkoutRoot);
     const close = useSourceStore((state) => state.close);
     const retry = useSourceStore((state) => state.retry);
+    const switchGitSide = useSourceStore((state) => state.switchGitSide);
     const setCheckoutRoot = useSourceStore((state) => state.setCheckoutRoot);
     const panelRef = useRef<HTMLDivElement>(null);
     const restoreRef = useRef<HTMLElement | null>(null);
@@ -42,14 +45,15 @@ export function SourcePanel() {
 
     if (!nodeId) return null;
 
-    const lines = excerpt ? sourceLines(excerpt.text, excerpt.excerpt.start_line) : [];
-    const href = excerpt
+    const activeExcerpt = gitExcerpt ?? excerpt;
+    const lines = activeExcerpt ? sourceLines(activeExcerpt.text, activeExcerpt.excerpt.start_line) : [];
+    const href = activeExcerpt
         ? editorHref(
             checkoutRoot,
-            excerpt.relative_path,
-            excerpt.definition.start_line,
-            excerpt.definition.start_column,
-            definitionLineText(excerpt),
+            activeExcerpt.relative_path,
+            activeExcerpt.definition.start_line,
+            activeExcerpt.definition.start_column,
+            definitionLineText(activeExcerpt),
         )
         : null;
     const showRetry = Boolean(error?.retryable || isStale);
@@ -70,11 +74,50 @@ export function SourcePanel() {
             }}
         >
             <div className="source-panel-header">
-                <h2 id="source-panel-title">Source</h2>
+                <h2 id="source-panel-title">
+                    {gitTarget ? 'Comparison Source' : 'Source'}
+                </h2>
                 <button type="button" className="source-close" onClick={close}>
                     Close
                 </button>
             </div>
+
+            {gitTarget && (
+                <div className="source-git-meta" role="group" aria-label="Comparison side">
+                    <span className="source-git-badge" data-side={gitTarget.side}>
+                        Side: {gitTarget.side === 'base' ? 'Base' : 'Target'}
+                    </span>
+                    {gitTarget.snapshotId && (
+                        <span className="source-git-snapshot" title={gitTarget.snapshotId}>
+                            {gitTarget.mode === 'working_tree' && gitTarget.side === 'target'
+                                ? `wt:${gitTarget.snapshotId.slice(0, 8)}`
+                                : gitTarget.snapshotId.slice(0, 8)}
+                        </span>
+                    )}
+                    {gitTarget.canSwitchSide && (
+                        <div className="source-git-switcher">
+                            <button
+                                type="button"
+                                className={`source-side-btn ${gitTarget.side === 'base' ? 'active' : ''}`}
+                                aria-pressed={gitTarget.side === 'base'}
+                                disabled={!gitTarget.baseNodeId}
+                                onClick={() => void switchGitSide('base')}
+                            >
+                                Base
+                            </button>
+                            <button
+                                type="button"
+                                className={`source-side-btn ${gitTarget.side === 'target' ? 'active' : ''}`}
+                                aria-pressed={gitTarget.side === 'target'}
+                                disabled={!gitTarget.targetNodeId}
+                                onClick={() => void switchGitSide('target')}
+                            >
+                                Target
+                            </button>
+                        </div>
+                    )}
+                </div>
+            )}
 
             {isLoading && (
                 <p className="source-status" role="status">Loading source…</p>
@@ -86,17 +129,29 @@ export function SourcePanel() {
                 </p>
             )}
 
-            {excerpt && !isLoading && (
+            {activeExcerpt && !isLoading && (
                 <>
                     <p className="source-path">
-                        {excerpt.relative_path}
-                        <span className="source-revision"> rev {excerpt.revision}</span>
+                        {activeExcerpt.relative_path}
+                        {excerpt && (
+                            <span className="source-revision"> rev {excerpt.revision}</span>
+                        )}
+                        {gitExcerpt && (
+                            <span className="source-revision">
+                                {' '}
+                                {gitExcerpt.side}@{gitExcerpt.snapshot_id.slice(0, 8)}
+                            </span>
+                        )}
                     </p>
                     <div className="source-actions">
                         <button
                             type="button"
                             onClick={() => void copy(
-                                selectedText(excerpt.text, excerpt.selection_start, excerpt.selection_end),
+                                selectedText(
+                                    activeExcerpt.text,
+                                    activeExcerpt.selection_start,
+                                    activeExcerpt.selection_end,
+                                ),
                                 'selection',
                             )}
                         >
@@ -104,13 +159,13 @@ export function SourcePanel() {
                         </button>
                         <button
                             type="button"
-                            onClick={() => void copy(excerpt.relative_path, 'path')}
+                            onClick={() => void copy(activeExcerpt.relative_path, 'path')}
                         >
                             Copy relative path
                         </button>
                         <button
                             type="button"
-                            onClick={() => void copy(excerpt.node_id, 'symbol')}
+                            onClick={() => void copy(activeExcerpt.node_id, 'symbol')}
                         >
                             Copy symbol reference
                         </button>
@@ -138,8 +193,8 @@ export function SourcePanel() {
                                     {paintLine(
                                         line.display,
                                         line.byteStart,
-                                        excerpt.selection_start,
-                                        excerpt.selection_end,
+                                        activeExcerpt.selection_start,
+                                        activeExcerpt.selection_end,
                                     ).map((span, index) => (
                                         <span
                                             key={`${line.number}-${index}`}

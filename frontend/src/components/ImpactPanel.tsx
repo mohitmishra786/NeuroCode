@@ -10,6 +10,7 @@ import { useEffect } from 'react';
 import { useTreeStore, NODE_COLORS } from '@/stores/treeStore';
 import { useImpactStore } from '@/stores/impactStore';
 import { useSourceStore } from '@/stores/sourceStore';
+import { useGitCompareStore } from '@/stores/gitCompareStore';
 import {
     IMPACT_RELATIONSHIP_TYPES,
     ImpactEdge,
@@ -354,6 +355,22 @@ export function ImpactPanel() {
                             onClick={clearAnalysis}
                         >
                             Clear
+                        </button>
+                    )}
+                    {(result?.project || selectedNodeId?.includes('::')) && (
+                        <button
+                            type="button"
+                            className="impact-btn impact-btn-secondary"
+                            onClick={() => {
+                                const projectKey =
+                                    result?.project ??
+                                    (selectedNodeId && selectedNodeId.includes('::')
+                                        ? selectedNodeId.slice(0, selectedNodeId.indexOf('::'))
+                                        : null);
+                                void useGitCompareStore.getState().openPanel(projectKey);
+                            }}
+                        >
+                            Compare in Git
                         </button>
                     )}
                 </div>

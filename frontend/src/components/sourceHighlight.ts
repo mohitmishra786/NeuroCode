@@ -145,7 +145,9 @@ function pushSplit(
     if (buffer) spans.push({ text: buffer, kind, selected: bufferSelected });
 }
 
-export function definitionLineText(excerpt: SourceExcerpt): string {
+export function definitionLineText(
+    excerpt: Pick<SourceExcerpt, 'text' | 'excerpt' | 'definition'>,
+): string {
     const lines = sourceLines(excerpt.text, excerpt.excerpt.start_line);
     const match = lines.find((line) => line.number === excerpt.definition.start_line);
     return match?.display ?? '';

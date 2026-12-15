@@ -12,6 +12,7 @@ import { useEffect, useRef, useCallback, useState } from 'react';
 import { useTreeStore } from '@/stores/treeStore';
 import { useImpactStore } from '@/stores/impactStore';
 import { useSourceStore } from '@/stores/sourceStore';
+import { useGitCompareStore } from '@/stores/gitCompareStore';
 
 type MessageHandler = (data: unknown) => void;
 
@@ -252,6 +253,7 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
                         onProjectRevision: (project, revision) => {
                             useImpactStore.getState().handleProjectRevision(project, revision);
                             useSourceStore.getState().handleProjectRevision(project, revision);
+                            useGitCompareStore.getState().handleProjectRevision(project, revision);
                         },
                         onRevisionsSynced: (revisions) =>
                             useImpactStore.getState().syncProjectRevisions(revisions),

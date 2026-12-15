@@ -537,3 +537,244 @@ export interface SourceExcerpt {
     readonly selection_start: number;
     readonly selection_end: number;
 }
+
+// ============================================================================
+// Git Comparison Types (Phase 7)
+// ============================================================================
+
+export type GitComparisonMode = 'branches' | 'merge_base' | 'commits' | 'working_tree';
+export type GitCompareSide = 'base' | 'target';
+export type GitSymbolChangeType =
+    | 'added'
+    | 'removed'
+    | 'modified'
+    | 'moved'
+    | 'renamed'
+    | 'location_changed';
+
+export interface IndexedProjectItem {
+    readonly id: string;
+    readonly name: string;
+    readonly root_path: string;
+    readonly remote_url?: string | null;
+    readonly index_version?: number | null;
+    readonly last_indexed?: string | null;
+    readonly root_count?: number;
+}
+
+export interface ProjectsListResponse {
+    readonly projects: readonly IndexedProjectItem[];
+    readonly total: number;
+}
+
+export interface GitBranchRef {
+    readonly name: string;
+    readonly commit_sha: string;
+    readonly is_current: boolean;
+}
+
+export interface GitRefsResponse {
+    readonly project: string;
+    readonly is_git_repo: boolean;
+    readonly live_revision: number;
+    readonly head_commit_sha?: string | null;
+    readonly current_branch?: string | null;
+    readonly detached_head: boolean;
+    readonly branches: readonly GitBranchRef[];
+}
+
+export interface EndpointSnapshotInfo {
+    readonly requested: string;
+    readonly resolved: string;
+    readonly kind: 'commit' | 'branch' | 'merge_base' | 'working_tree';
+    readonly commit_sha?: string | null;
+    readonly working_tree_digest?: string | null;
+    readonly head_commit_sha?: string | null;
+    readonly file_count: number;
+    readonly total_bytes: number;
+    readonly skipped_symlinks: number;
+    readonly skipped_submodules: number;
+}
+
+export interface LocationSpan {
+    readonly start_line: number;
+    readonly start_column?: number;
+    readonly end_line: number;
+    readonly end_column?: number;
+    readonly start_byte: number;
+    readonly end_byte: number;
+}
+
+export interface GitSymbolChangeItem {
+    readonly change_type: GitSymbolChangeType;
+    readonly kind: 'module' | 'class' | 'function' | 'method' | 'variable';
+    readonly id: string;
+    readonly before_id?: string | null;
+    readonly after_id?: string | null;
+    readonly name: string;
+    readonly before_name?: string | null;
+    readonly after_name?: string | null;
+    readonly qualified_name?: string | null;
+    readonly before_path?: string | null;
+    readonly after_path?: string | null;
+    readonly before_location?: LocationSpan | null;
+    readonly after_location?: LocationSpan | null;
+    readonly content_changed: boolean;
+    readonly path_changed: boolean;
+    readonly match_evidence?: string | null;
+    readonly side_availability: 'base' | 'target' | 'both';
+}
+
+export interface GitRelationshipChangeItem {
+    readonly change_type: 'added' | 'removed' | 'modified';
+    readonly relationship_type: 'CALLS' | 'IMPORTS' | 'INHERITS';
+    readonly source_id: string;
+    readonly target_id: string;
+    readonly before_source_id?: string | null;
+    readonly before_target_id?: string | null;
+    readonly after_source_id?: string | null;
+    readonly after_target_id?: string | null;
+    readonly before_properties?: Readonly<Record<string, unknown>> | null;
+    readonly after_properties?: Readonly<Record<string, unknown>> | null;
+    readonly before_location?: LocationSpan | null;
+    readonly after_location?: LocationSpan | null;
+    readonly unchanged_caller_resolution_changed: boolean;
+    readonly side_availability: 'base' | 'target' | 'both';
+}
+
+export interface GitUnresolvedChangeItem {
+    readonly change_type: 'became_unresolved' | 'newly_resolved';
+    readonly ref_type: 'call' | 'import';
+    readonly source_id: string;
+    readonly reference_name: string;
+    readonly relative_path: string;
+    readonly line_number?: number | null;
+}
+
+export interface SideImpactPathItem {
+    readonly side: GitCompareSide;
+    readonly id: string;
+    readonly name: string;
+    readonly type: NodeType;
+    readonly qualified_name?: string | null;
+    readonly file_path?: string | null;
+    readonly line_number?: number | null;
+    readonly depth: number;
+    readonly relationship_types: readonly string[];
+    readonly path: readonly ImpactEdge[];
+    readonly via_owned_symbol?: string | null;
+    readonly reason: string;
+    readonly confidence: string;
+}
+
+export interface SymbolImpactSideEvaluation {
+    readonly subject_id: string;
+    readonly change_type: string;
+    readonly side: GitCompareSide;
+    readonly total_incoming: number;
+    readonly total_outgoing: number;
+    readonly truncated: boolean;
+    readonly incoming: readonly SideImpactPathItem[];
+    readonly outgoing: readonly SideImpactPathItem[];
+    readonly affected_tests: readonly SideImpactPathItem[];
+}
+
+export interface GitComparisonSummary {
+    readonly symbols_added: number;
+    readonly symbols_removed: number;
+    readonly symbols_modified: number;
+    readonly symbols_moved: number;
+    readonly symbols_renamed: number;
+    readonly symbols_location_changed: number;
+    readonly edges_added: number;
+    readonly edges_removed: number;
+    readonly edges_modified: number;
+    readonly unresolved_became_unresolved: number;
+    readonly unresolved_newly_resolved: number;
+    readonly rename_ambiguous_count: number;
+    readonly impacted_base_count: number;
+    readonly impacted_target_count: number;
+    readonly affected_tests_base_count: number;
+    readonly affected_tests_target_count: number;
+}
+
+export interface GitLimitsInfo {
+    readonly max_files: number;
+    readonly max_file_bytes: number;
+    readonly max_total_bytes: number;
+    readonly timeout_seconds: number;
+    readonly max_cached_comparisons: number;
+    readonly ttl_seconds: number;
+    readonly page_limit_max: number;
+}
+
+export interface GitCompareRequest {
+    readonly project: string;
+    readonly mode: GitComparisonMode;
+    readonly base: string;
+    readonly target: string;
+    readonly comparison_id?: string | null;
+    readonly max_depth?: number;
+    readonly relationships?: string | null;
+    readonly limit?: number;
+    readonly offset?: number;
+}
+
+export interface GitCompareResponse {
+    readonly comparison_id: string;
+    readonly expires_in_seconds: number;
+    readonly project: string;
+    readonly mode: GitComparisonMode;
+    readonly live_revision: number;
+    readonly base: EndpointSnapshotInfo;
+    readonly target: EndpointSnapshotInfo;
+    readonly max_depth: number;
+    readonly relationships: readonly string[];
+    readonly semantics: string;
+    readonly detection_method: string;
+    readonly heuristic_rule: string;
+    readonly disclaimer: string;
+    readonly limitations: readonly string[];
+    readonly parent_change_policy: string;
+    readonly limits: GitLimitsInfo;
+    readonly summary: GitComparisonSummary;
+    readonly symbol_changes: readonly GitSymbolChangeItem[];
+    readonly relationship_changes: readonly GitRelationshipChangeItem[];
+    readonly unresolved_changes: readonly GitUnresolvedChangeItem[];
+    readonly impact_results: readonly SymbolImpactSideEvaluation[];
+    readonly total_symbol_changes: number;
+    readonly total_relationship_changes: number;
+    readonly total_unresolved_changes: number;
+    readonly total_impact_results: number;
+    readonly has_more_symbols: boolean;
+    readonly has_more_relationships: boolean;
+    readonly has_more_unresolved: boolean;
+    readonly has_more_impact: boolean;
+    readonly limit: number;
+    readonly offset: number;
+    readonly truncated: boolean;
+}
+
+export interface GitSourceRequest {
+    readonly comparison_id: string;
+    readonly project: string;
+    readonly node_id: string;
+    readonly side: GitCompareSide;
+    readonly context_lines?: number;
+}
+
+export interface GitSourceExcerpt {
+    readonly comparison_id: string;
+    readonly project: string;
+    readonly side: GitCompareSide;
+    readonly snapshot_id: string;
+    readonly node_id: string;
+    readonly relative_path: string;
+    readonly language: string;
+    readonly content_hash: string;
+    readonly definition: SourceRange;
+    readonly excerpt: SourceRange;
+    readonly text: string;
+    readonly selection_start: number;
+    readonly selection_end: number;
+}

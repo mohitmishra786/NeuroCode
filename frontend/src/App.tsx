@@ -7,6 +7,7 @@ import { TreeGraph } from '@/components/TreeGraph';
 import { SearchBar } from '@/components/SearchBar';
 import { NodeInfoPanel } from '@/components/NodeInfoPanel';
 import { ImpactPanel } from '@/components/ImpactPanel';
+import { GitComparePanel } from '@/components/GitComparePanel';
 import { SourcePanel } from '@/components/SourcePanel';
 import { Breadcrumbs } from '@/components/Breadcrumbs';
 import { ControlPanel } from '@/components/ControlPanel';
@@ -15,6 +16,7 @@ import { GraphLegend } from '@/components/GraphLegend';
 import { FirstRunTour } from '@/components/FirstRunTour';
 import { useTreeStore } from '@/stores/treeStore';
 import { useThemeStore } from '@/stores/themeStore';
+import { useGitCompareStore } from '@/stores/gitCompareStore';
 import { useWebSocket } from '@/hooks/useWebSocket';
 import { api } from '@/services/api';
 
@@ -26,9 +28,19 @@ type HealthState =
     | { status: 'unreachable' }
     | { status: 'degraded'; neo4j: string; message: string };
 
+function projectPrefixOf(nodeId: string | null): string | null {
+    if (!nodeId) return null;
+    const sep = nodeId.indexOf('::');
+    return sep > 0 ? nodeId.slice(0, sep) : null;
+}
+
 function App() {
     const error = useTreeStore((state) => state.error);
+    const selectedNodeId = useTreeStore((state) => state.selectedNodeId);
     const mode = useThemeStore((state) => state.mode);
+    const isGitCompareOpen = useGitCompareStore((state) => state.isOpen);
+    const openGitCompare = useGitCompareStore((state) => state.openPanel);
+    const closeGitCompare = useGitCompareStore((state) => state.closePanel);
     const [health, setHealth] = useState<HealthState>({ status: 'checking' });
 
     const wsUrl =
@@ -121,6 +133,20 @@ function App() {
                 </div>
                 <SearchBar />
                 <ControlPanel />
+                <button
+                    type="button"
+                    className={`control-btn git-toggle-btn ${isGitCompareOpen ? 'active' : ''}`}
+                    aria-expanded={isGitCompareOpen}
+                    onClick={() => {
+                        if (isGitCompareOpen) {
+                            closeGitCompare();
+                        } else {
+                            void openGitCompare(projectPrefixOf(selectedNodeId));
+                        }
+                    }}
+                >
+                    Compare Git
+                </button>
                 <div
                     className={`connection-status ${wsConnected ? 'connected' : 'disconnected'}`}
                     title={wsConnected ? 'Live updates connected' : 'Live updates disconnected'}
@@ -171,8 +197,14 @@ function App() {
                     <FirstRunTour />
                 </div>
                 <aside className="sidebar">
-                    <NodeInfoPanel />
-                    <ImpactPanel />
+                    {isGitCompareOpen ? (
+                        <GitComparePanel />
+                    ) : (
+                        <>
+                            <NodeInfoPanel />
+                            <ImpactPanel />
+                        </>
+                    )}
                 </aside>
                 <SourcePanel />
             </main>
