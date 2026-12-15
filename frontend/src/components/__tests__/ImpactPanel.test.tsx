@@ -287,10 +287,49 @@ describe('ImpactPanel', () => {
         await waitFor(() => {
             expect(screen.getByText(/Results truncated/i)).toBeInTheDocument();
         });
+        expect(screen.getByText(/some dependents may be missing/i)).toBeInTheDocument();
+        expect(
+            screen.queryByText(/No statically reachable dependents or dependencies found/i),
+        ).not.toBeInTheDocument();
+        expect(spy).toHaveBeenCalledTimes(2);
+    });
+
+    it('distinguishes a partial ownership result from no dependents', () => {
+        const empty = {
+            incoming: [],
+            outgoing: [],
+            affected_modules: [],
+            affected_tests: [],
+            total_incoming: 0,
+            total_outgoing: 0,
+            summary: {
+                direct_incoming: 0,
+                indirect_incoming: 0,
+                outgoing: 0,
+                affected_modules: 0,
+                affected_tests: 0,
+            },
+        };
+        useImpactStore.setState({
+            analyzedNodeId: 'one::deep.py',
+            isLoading: false,
+            result: makeImpactPayload({ ...empty, truncated: true }),
+        });
+        render(<ImpactPanel />);
+        expect(screen.getByText(/some dependents may be missing/i)).toBeInTheDocument();
+        expect(
+            screen.queryByText(/No statically reachable dependents or dependencies found/i),
+        ).not.toBeInTheDocument();
+
+        act(() => {
+            useImpactStore.setState({
+                result: makeImpactPayload({ ...empty, truncated: false }),
+            });
+        });
         expect(
             screen.getByText(/No statically reachable dependents or dependencies found/i),
         ).toBeInTheDocument();
-        expect(spy).toHaveBeenCalledTimes(2);
+        expect(screen.queryByText(/some dependents may be missing/i)).not.toBeInTheDocument();
     });
 
     it('refreshes the mounted panel when the initial response is older than the learned revision', async () => {

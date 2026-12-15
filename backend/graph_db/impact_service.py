@@ -515,6 +515,17 @@ class ImpactAnalysisService:
             frontier = sorted(next_frontier)
             if truncated:
                 break
+        # The depth loop stops even when the last frontier still owns children.
+        # Probe one more hop and report those descendants as omitted. Do not
+        # seed them. A child already in the seed set is a cycle, not a gap.
+        if frontier and not truncated:
+            probe = await client.get_structural_children_frontier(
+                frontier, project_key, limit=self._max_traversal_nodes
+            )
+            if len(probe) >= self._max_traversal_nodes or any(
+                str(row["target_id"]) not in seeds for row in probe
+            ):
+                truncated = True
         return seeds, truncated
 
     async def _traverse(

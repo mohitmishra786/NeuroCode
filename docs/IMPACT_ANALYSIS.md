@@ -29,7 +29,12 @@ When the selected starting node is a **Module** or a **Class**:
 
 1. **Seed expansion:** Traversal starts from the selected node plus its owned
    descendants reachable via `CONTAINS` / `DEFINES` (`Module -> Class -> Method`,
-   `Module -> Function`, `Class -> Variable`, etc.).
+   `Module -> Function`, `Class -> Variable`, etc.). Expansion follows at most
+   `MAX_OWNERSHIP_DEPTH = 6` containment hops. When the frontier at that limit
+   still has a structural child that was not seeded, `truncated` is `true` and
+   those descendants are omitted. A chain that ends on the sixth hop with no
+   further child stays complete (`truncated` remains `false`). A child that
+   points back at an existing seed is a cycle, not an omitted descendant.
 2. **No mid-traversal containment:** Structural edges are expanded **only** from
    the starting container at depth 0, never from reached nodes later in the
    traversal. Unrelated sibling functions inside a caller or callee module are

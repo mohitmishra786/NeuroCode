@@ -11,6 +11,8 @@
  *  4. Navigate a path node via focusNode
  *  5. Change a caller on disk -> live update invalidates & refreshes to rev 2
  *  6. Clear analysis and verify explorer remains usable
+ *  7. Eight nested functions report omitted dependents; a function with no
+ *     CALLS edges reports that none were found
  */
 
 import { chromium } from 'playwright';
@@ -95,6 +97,14 @@ async function main() {
   rmSync(WORK, { recursive: true, force: true });
   mkdirSync(WORK, { recursive: true });
   execSync(`cp -r "${BACKEND}/tests/fixtures/impact_pkg/." "${WORK}/"`);
+  writeFileSync(`${WORK}/library.py`, 'def helper() -> int:\n    return 1\n');
+  let deepSource = 'from library import helper\n';
+  for (let i = 0; i < 8; i += 1) {
+    deepSource += `${'    '.repeat(i)}def f${i}():\n`;
+  }
+  deepSource += `${'    '.repeat(8)}return helper()\n`;
+  writeFileSync(`${WORK}/deep.py`, deepSource);
+  writeFileSync(`${WORK}/isolated.py`, 'def alone() -> None:\n    return None\n');
   const projectKey = 'e2e-impact';
   const scoped = (rel) => `${projectKey}::${rel}`;
 
@@ -147,7 +157,7 @@ async function main() {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ path: WORK, project: projectKey }),
   })).json();
-  if (parse.modules_parsed !== 16) {
+  if (parse.modules_parsed !== 19) {
     throw new Error(`unexpected module count: ${parse.modules_parsed}`);
   }
 
@@ -307,6 +317,29 @@ async function main() {
   await selectViaKeyboard(page, scoped('database.py'));
   const infoHeader = await page.locator('.node-info-name').innerText();
   check('clear removes analysis and explorer remains usable', infoHeader === 'database', infoHeader);
+
+  await selectViaKeyboard(page, scoped('deep.py'));
+  await page.click('.impact-panel button.impact-btn-primary');
+  await page.getByText(/some dependents may be missing/i).waitFor({ timeout: 10000 });
+  check(
+    'truncated nested ownership does not claim there are no dependents',
+    (await page.getByText(/No statically reachable dependents or dependencies found/i).count()) === 0,
+  );
+
+  await expandViaKeyboard(
+    page,
+    scoped('isolated.py'),
+    `.react-flow__node[data-id="${scoped('isolated.py::alone')}"]`,
+  );
+  await selectViaKeyboard(page, scoped('isolated.py::alone'));
+  await page.click('.impact-panel button.impact-btn-primary');
+  await page.getByText(/No statically reachable dependents or dependencies found/i).waitFor({
+    timeout: 10000,
+  });
+  check(
+    'complete empty CALLS result does not claim omitted dependents',
+    (await page.getByText(/some dependents may be missing/i).count()) === 0,
+  );
 
   const criticalErrors = consoleErrors.filter(
     (e) => !e.includes('Failed to load resource') || !e.includes('404'),

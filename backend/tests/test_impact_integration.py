@@ -932,6 +932,63 @@ class TestImpactIntegration:
                 assert swapped[0]["n"] == 0
 
 
+def _nested_caller(depth: int) -> str:
+    """Nest ``depth`` functions. The innermost one calls ``helper``."""
+    source = "from library import helper\n"
+    source += "".join("    " * i + f"def f{i}():\n" for i in range(depth))
+    source += "    " * depth + "return helper()\n"
+    return source
+
+
+class TestOwnershipDepth:
+    async def test_ownership_depth_reports_omitted_descendants(
+        self, impact_client: Neo4jClient, tmp_path: Path
+    ) -> None:
+        """Eight nested functions hide the inner CALLS edge unless truncation is set.
+
+        Five and six levels stay complete. Six is the ownership limit and has
+        no omitted child. Eight stops early and must not look like a module
+        with no callees.
+        """
+        root = tmp_path / "depth"
+        root.mkdir()
+        (root / "library.py").write_text("def helper() -> int:\n    return 1\n")
+        for depth, name in ((5, "below.py"), (6, "exact.py"), (8, "deep.py")):
+            (root / name).write_text(_nested_caller(depth))
+        await graph.parse_codebase(
+            graph.ParseRequest(path=str(root), project="one"),
+            BackgroundTasks(),
+            impact_client,
+        )
+        helper_id = "one::library.py::helper"
+        inner = "one::deep.py::" + "::".join(f"f{i}" for i in range(8))
+        calls = await impact_client.execute_query(
+            "MATCH (a {id: $src})-[r:CALLS]->(b {id: $dst}) RETURN count(r) AS n",
+            {"src": inner, "dst": helper_id},
+        )
+        assert calls[0]["n"] >= 1
+
+        below = await impact_service.analyze_impact(
+            impact_client, "one::below.py", max_depth=1, relationships="CALLS"
+        )
+        assert below.truncated is False
+        assert [item.id for item in below.outgoing] == [helper_id]
+
+        exact = await impact_service.analyze_impact(
+            impact_client, "one::exact.py", max_depth=1, relationships="CALLS"
+        )
+        assert exact.truncated is False
+        assert [item.id for item in exact.outgoing] == [helper_id]
+
+        deep = await impact_service.analyze_impact(
+            impact_client, "one::deep.py", max_depth=1, relationships="CALLS"
+        )
+        assert not (deep.outgoing == [] and deep.truncated is False)
+        assert deep.truncated is True
+        assert all(item.id.startswith("one::") for item in deep.incoming + deep.outgoing)
+        assert [item.id for item in deep.outgoing] == sorted(item.id for item in deep.outgoing)
+
+
 def _walk_impact_path(path: list[Any]) -> list[str]:
     """Walk stored edges. Reverse is a display direction, not a new edge."""
     nodes: list[str] = []

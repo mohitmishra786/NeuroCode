@@ -821,8 +821,29 @@ Blocked / Deferred (with justification).
     and `test_hand_reviewed_fixture_expectations` against Neo4j 5.26.
     Vitest `ImpactPanel.test.tsx`. Chromium `e2e/impact-analysis.mjs`
     asserts the exact node and arrow sequence.
-- **Step 4:** Pending.
-- **Next milestone:** Step 4 — report incomplete ownership traversal when a
-  module's owned symbols exceed the ownership depth.
+- **Step 4 — incomplete ownership traversal:** Verified.
+  - **Reproduced before the fix:** `test_ownership_depth_reports_omitted_descendants`
+    on Neo4j 5.26 found the stored `CALLS` edge from
+    `one::deep.py::f0::f1::f2::f3::f4::f5::f6::f7` to `one::library.py::helper`.
+    Depths 5 and 6 returned that helper with `truncated` false. Depth 8
+    returned `outgoing == []` and `truncated` false. The panel test for a
+    truncated empty payload rendered "No statically reachable dependents or
+    dependencies found" and did not say that some dependents may be missing.
+  - **Fix:** after six containment hops, `_expand_ownership_seeds` probes the
+    remaining frontier. A structural child that is not already a seed sets
+    `truncated` and is not added. A cycle back into the seed set does not.
+    A truncated empty panel says some dependents may be missing. A complete
+    empty panel still says none were found.
+  - **Checks:** `ruff` and `mypy` clean on `impact_service.py`.
+    `pytest` `TestOwnershipDepth` plus `tests/test_impact_unit.py` — **6 passed**
+    in 7.98s. `TestOwnershipDepth` and
+    `test_ownership_path_keeps_stored_directions_and_one_chain` — **2 passed**
+    in 11.21s on Neo4j 5.26. Vitest `ImpactPanel.test.tsx` — **8 passed**.
+    `npm run type-check` exit 0. Chromium `e2e/impact-analysis.mjs` exit 0,
+    **10/10** checks, including the nested-module partial banner and the
+    complete empty `CALLS` result.
+- **Next milestone:** Entry gate — rerun ingestion, impact, store, and browser
+  checks, then correct any remaining snapshot or path docs before source
+  navigation.
 
 ---

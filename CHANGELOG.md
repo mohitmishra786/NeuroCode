@@ -30,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Deep ownership no longer looks like a module with no callees:** module
+  and class expansion follows at most six containment hops. If a further
+  owned symbol remains, impact results set `truncated` and the panel says
+  some dependents may be missing instead of reporting that none were found.
 - **Impact paths no longer join ownership onto the previous target:**
   returned edges keep the stored `CONTAINS` direction. Incoming results walk
   that edge in `reverse` so the chain is caller, owned symbol, then container,

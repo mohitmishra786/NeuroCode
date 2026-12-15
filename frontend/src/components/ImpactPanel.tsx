@@ -480,8 +480,19 @@ export function ImpactPanel() {
 
                     {!hasAnyResults ? (
                         <div className="impact-empty" role="status">
-                            No statically reachable dependents or dependencies found within depth{' '}
-                            {result.max_depth} for {result.relationships.join(', ')}.
+                            {result.truncated ||
+                            result.has_more_incoming ||
+                            result.has_more_outgoing ? (
+                                <>
+                                    Results are partial, so some dependents may be missing.
+                                </>
+                            ) : (
+                                <>
+                                    No statically reachable dependents or dependencies found
+                                    within depth {result.max_depth} for{' '}
+                                    {result.relationships.join(', ')}.
+                                </>
+                            )}
                         </div>
                     ) : (
                         <div className="impact-sections">
