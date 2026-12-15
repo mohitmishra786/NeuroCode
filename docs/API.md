@@ -231,6 +231,24 @@ See [IMPACT_ANALYSIS.md](IMPACT_ANALYSIS.md) for static reachability
 semantics, ownership expansion, deterministic tie-breaking, and documented
 limitations.
 
+Impact, callers, callees, dependency-path, and affected-tests reads compare
+the project revision before and after their graph lookups. A response always
+pairs `revision` with one committed state. When concurrent writes keep the
+revision moving for every bounded attempt, the endpoint returns **409**:
+
+```json
+{
+  "error": {
+    "retryable": true,
+    "message": "Project 'impact' changed during each of 5 impact reads; retry the request",
+    "project": "impact"
+  }
+}
+```
+
+Missing nodes are **404**. Project mismatches and malformed filters are
+**400**. Invalid depths are **422**.
+
 ### GET /graph/impact/{node_id:path}
 Bounded incoming dependents and outgoing dependencies with edge-path evidence.
 

@@ -3,8 +3,9 @@
 import asyncio
 import json
 import shutil
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Coroutine
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -13,13 +14,82 @@ from fastapi import BackgroundTasks
 from api.dependencies import require_neo4j_client
 from api.main import app
 from api.routes import graph
-from graph_db.impact_service import impact_service
+from graph_db.impact_service import ImpactRetryableError, impact_service
 from graph_db.neo4j_client import Neo4jClient
 from tests.conftest import NEO4J_IT_PASSWORD
 from utils.config import get_settings
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "impact_pkg"
 EXPECTED_PATH = Path(__file__).parent / "fixtures" / "impact_expected.json"
+
+
+async def _commit_during_first_frontier(
+    client: Neo4jClient,
+    reader: Callable[[], Coroutine[Any, Any, Any]],
+    writer: Neo4jClient,
+    mutate: Callable[[], list[Path]],
+) -> Any:
+    """Pause the first traversal hop, commit ``mutate``, then resume."""
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    original = client.get_dependency_frontier
+    calls = 0
+
+    async def pause_first(*args: object, **kwargs: object) -> object:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            entered.set()
+            await release.wait()
+        return await original(*args, **kwargs)  # type: ignore[arg-type]
+
+    client.get_dependency_frontier = pause_first  # type: ignore[assignment]
+    read_task: asyncio.Task[Any] = asyncio.create_task(reader())
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=30)
+        await graph.apply_file_changes(mutate(), writer)
+        release.set()
+        return await asyncio.wait_for(read_task, timeout=30)
+    finally:
+        release.set()
+        if not read_task.done():
+            read_task.cancel()
+        client.get_dependency_frontier = original  # type: ignore[method-assign]
+
+
+async def _commit_during_first_node_read(
+    client: Neo4jClient,
+    reader: Callable[[], Coroutine[Any, Any, Any]],
+    writer: Neo4jClient,
+    mutate: Callable[[], list[Path]],
+) -> Any:
+    """Pause after the first metadata lookup, commit, then resume."""
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    original = client.get_impact_node
+    calls = 0
+
+    async def pause_first(node_id: str) -> dict[str, Any] | None:
+        nonlocal calls
+        record = await original(node_id)
+        calls += 1
+        if calls == 1:
+            entered.set()
+            await release.wait()
+        return record
+
+    client.get_impact_node = pause_first  # type: ignore[method-assign]
+    read_task: asyncio.Task[Any] = asyncio.create_task(reader())
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=30)
+        await graph.apply_file_changes(mutate(), writer)
+        release.set()
+        return await asyncio.wait_for(read_task, timeout=30)
+    finally:
+        release.set()
+        if not read_task.done():
+            read_task.cancel()
+        client.get_impact_node = original  # type: ignore[method-assign]
 
 
 @pytest.fixture()
@@ -408,3 +478,330 @@ class TestImpactIntegration:
         )
         assert after.revision == 2
         assert "impact::extra_caller.py::invoke_direct" in [i.id for i in after.incoming]
+
+    async def test_read_does_not_pair_old_revision_with_a_newer_caller(
+        self, impact_client: Neo4jClient, tmp_path: Path
+    ) -> None:
+        """A response marked revision N must not contain a caller committed at N+1.
+
+        The writer is a second client on the same disposable database. The
+        reader is paused inside the first dependency traversal, after it has
+        already captured the revision, until the writer commits.
+        """
+        root = tmp_path / "one"
+        root.mkdir()
+        (root / "library.py").write_text("def helper() -> int:\n    return 1\n")
+        (root / "caller.py").write_text(
+            "from library import helper\n\n\ndef run() -> int:\n    return helper()\n"
+        )
+        await graph.parse_codebase(
+            graph.ParseRequest(path=str(root), project="one"),
+            BackgroundTasks(),
+            impact_client,
+        )
+        helper_id = "one::library.py::helper"
+        caller_id = "one::caller.py::run"
+        added_id = "one::new.py::another"
+
+        initial = await impact_service.analyze_impact(
+            impact_client, helper_id, relationships="CALLS"
+        )
+        assert initial.revision == 1
+        assert [item.id for item in initial.incoming] == [caller_id]
+
+        writer = Neo4jClient()
+        assert await writer.connect(timeout=10.0)
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        original = impact_client.get_dependency_frontier
+        calls = 0
+
+        async def pause_first_frontier(*args: object, **kwargs: object) -> object:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                entered.set()
+                await release.wait()
+            return await original(*args, **kwargs)  # type: ignore[arg-type]
+
+        impact_client.get_dependency_frontier = pause_first_frontier  # type: ignore[assignment]
+        read_task = asyncio.create_task(
+            impact_service.analyze_impact(
+                impact_client, helper_id, relationships="CALLS"
+            )
+        )
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=30)
+            new_path = root / "new.py"
+            new_path.write_text(
+                "from library import helper\n\n\n"
+                "def another() -> int:\n"
+                "    return helper()\n"
+            )
+            committed = await graph.apply_file_changes([new_path], writer)
+            assert committed and committed[0][0] == "one"
+            assert committed[0][1].revision == 2
+            assert await writer.get_project_revision("one") == 2
+            release.set()
+            result = await asyncio.wait_for(read_task, timeout=30)
+        finally:
+            release.set()
+            if not read_task.done():
+                read_task.cancel()
+                try:
+                    await read_task
+                except asyncio.CancelledError:
+                    pass
+            impact_client.get_dependency_frontier = original  # type: ignore[method-assign]
+            await writer.close()
+
+        incoming_ids = [item.id for item in result.incoming]
+        if result.revision == 1:
+            assert incoming_ids == [caller_id]
+        elif result.revision == 2:
+            assert incoming_ids == [caller_id, added_id]
+        else:
+            pytest.fail(
+                f"revision {result.revision} is not a consistent pair "
+                f"for callers {incoming_ids}"
+            )
+        assert not (result.revision == 1 and added_id in incoming_ids)
+
+        fresh = await impact_service.analyze_impact(
+            impact_client, helper_id, relationships="CALLS"
+        )
+        assert fresh.revision == 2
+        assert [item.id for item in fresh.incoming] == [caller_id, added_id]
+
+    async def test_deleted_caller_is_not_reported_at_the_previous_revision(
+        self, impact_client: Neo4jClient, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "one"
+        root.mkdir()
+        (root / "library.py").write_text("def helper() -> int:\n    return 1\n")
+        caller = root / "caller.py"
+        caller.write_text(
+            "from library import helper\n\n\ndef run() -> int:\n    return helper()\n"
+        )
+        await graph.parse_codebase(
+            graph.ParseRequest(path=str(root), project="one"),
+            BackgroundTasks(),
+            impact_client,
+        )
+        helper_id = "one::library.py::helper"
+        caller_id = "one::caller.py::run"
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        original = impact_client.get_dependency_frontier
+        calls = 0
+
+        async def pause_first(*args: object, **kwargs: object) -> object:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                entered.set()
+                await release.wait()
+            return await original(*args, **kwargs)  # type: ignore[arg-type]
+
+        impact_client.get_dependency_frontier = pause_first  # type: ignore[assignment]
+        writer = Neo4jClient()
+        assert await writer.connect(timeout=10.0)
+        read_task = asyncio.create_task(
+            impact_service.analyze_impact(
+                impact_client, helper_id, relationships="CALLS"
+            )
+        )
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=30)
+            caller.unlink()
+            committed = await graph.apply_file_changes([caller], writer)
+            assert committed[0][1].revision == 2
+            release.set()
+            result = await asyncio.wait_for(read_task, timeout=30)
+        finally:
+            release.set()
+            if not read_task.done():
+                read_task.cancel()
+            impact_client.get_dependency_frontier = original  # type: ignore[method-assign]
+            await writer.close()
+
+        ids = [item.id for item in result.incoming]
+        if result.revision == 1:
+            assert ids == [caller_id]
+        elif result.revision == 2:
+            assert ids == []
+        else:
+            pytest.fail(f"revision {result.revision} with callers {ids}")
+
+    async def test_sustained_writes_are_retryable(
+        self, impact_client: Neo4jClient, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "one"
+        root.mkdir()
+        (root / "library.py").write_text("def helper() -> int:\n    return 1\n")
+        (root / "caller.py").write_text(
+            "from library import helper\n\n\ndef run() -> int:\n    return helper()\n"
+        )
+        await graph.parse_codebase(
+            graph.ParseRequest(path=str(root), project="one"),
+            BackgroundTasks(),
+            impact_client,
+        )
+        releases: asyncio.Queue[asyncio.Event] = asyncio.Queue()
+        original = impact_client.get_dependency_frontier
+
+        async def pause_every(*args: object, **kwargs: object) -> object:
+            gate = asyncio.Event()
+            await releases.put(gate)
+            await gate.wait()
+            return await original(*args, **kwargs)  # type: ignore[arg-type]
+
+        impact_client.get_dependency_frontier = pause_every  # type: ignore[assignment]
+        writer = Neo4jClient()
+        assert await writer.connect(timeout=10.0)
+        read_task: asyncio.Task[object] = asyncio.create_task(
+            impact_service.analyze_impact(
+                impact_client,
+                "one::library.py::helper",
+                relationships="CALLS",
+            )
+        )
+        writes = 0
+        try:
+            while True:
+                getter = asyncio.create_task(releases.get())
+                done, _pending = await asyncio.wait(
+                    {getter, read_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                    timeout=30,
+                )
+                if getter not in done:
+                    getter.cancel()
+                    break
+                gate = getter.result()
+                writes += 1
+                extra = root / f"extra_{writes}.py"
+                extra.write_text(
+                    "from library import helper\n\n\n"
+                    f"def extra_{writes}() -> int:\n    return helper()\n"
+                )
+                committed = await graph.apply_file_changes([extra], writer)
+                assert committed[0][1].revision == writes + 1
+                gate.set()
+            with pytest.raises(ImpactRetryableError) as raised:
+                await read_task
+            assert raised.value.project_key == "one"
+            assert writes >= 2
+        finally:
+            if not read_task.done():
+                read_task.cancel()
+            impact_client.get_dependency_frontier = original  # type: ignore[method-assign]
+            await writer.close()
+
+    async def test_callees_tests_and_same_node_path_keep_one_revision(
+        self, impact_client: Neo4jClient, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "one"
+        root.mkdir()
+        library = root / "library.py"
+        caller = root / "caller.py"
+        library.write_text("def helper() -> int:\n    return 1\n")
+        caller.write_text(
+            "from library import helper\n\n\ndef run() -> int:\n    return helper()\n"
+        )
+        await graph.parse_codebase(
+            graph.ParseRequest(path=str(root), project="one"),
+            BackgroundTasks(),
+            impact_client,
+        )
+        helper_id = "one::library.py::helper"
+        caller_id = "one::caller.py::run"
+        writer = Neo4jClient()
+        assert await writer.connect(timeout=10.0)
+        try:
+            def add_another() -> list[Path]:
+                path = root / "new.py"
+                path.write_text(
+                    "from library import helper\n\n\n"
+                    "def another() -> int:\n    return helper()\n"
+                )
+                return [path]
+
+            callers = await _commit_during_first_frontier(
+                impact_client,
+                lambda: impact_service.get_callers(impact_client, helper_id),
+                writer,
+                add_another,
+            )
+            assert callers.revision == 2
+            assert [item.id for item in callers.callers] == [
+                caller_id,
+                "one::new.py::another",
+            ]
+
+            def add_other_callee() -> list[Path]:
+                library.write_text(
+                    "def helper() -> int:\n    return 1\n\n\n"
+                    "def other() -> int:\n    return 2\n"
+                )
+                caller.write_text(
+                    "from library import helper, other\n\n\n"
+                    "def run() -> int:\n    return helper() + other()\n"
+                )
+                return [library, caller]
+
+            callees = await _commit_during_first_frontier(
+                impact_client,
+                lambda: impact_service.get_callees(impact_client, caller_id),
+                writer,
+                add_other_callee,
+            )
+            assert callees.revision == 3
+            assert [item.id for item in callees.callees] == [
+                helper_id,
+                "one::library.py::other",
+            ]
+
+            def add_test() -> list[Path]:
+                path = root / "tests" / "test_helper.py"
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(
+                    "from library import helper\n\n\n"
+                    "def test_helper() -> None:\n    assert helper() == 1\n"
+                )
+                return [path]
+
+            tests = await _commit_during_first_frontier(
+                impact_client,
+                lambda: impact_service.get_affected_tests(
+                    impact_client, helper_id
+                ),
+                writer,
+                add_test,
+            )
+            assert tests.revision == 4
+            assert [item.id for item in tests.tests] == [
+                "one::tests/test_helper.py",
+                "one::tests/test_helper.py::test_helper",
+            ]
+
+            def shift_helper() -> list[Path]:
+                library.write_text("# shifted\n" + library.read_text())
+                return [library]
+
+            shifted = await _commit_during_first_node_read(
+                impact_client,
+                lambda: impact_service.get_dependency_path(
+                    impact_client, helper_id, helper_id
+                ),
+                writer,
+                shift_helper,
+            )
+            assert shifted.revision == 5
+            assert shifted.found is True
+            assert shifted.depth == 0
+            assert shifted.from_node.line_number == 2
+            assert shifted.to_node.line_number == 2
+            assert shifted.path == []
+        finally:
+            await writer.close()

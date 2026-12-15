@@ -38,6 +38,22 @@ _INITIAL_RETRY_DELAY = 0.1
 _MAX_ANCESTOR_DEPTH = 100
 
 
+class StaleReadError(Exception):
+    """Queries in one attempt did not observe a single project revision.
+
+    Neo4j community transactions are READ COMMITTED. A later statement in the
+    same transaction can see a commit that landed after the transaction
+    started, so a revision read and a following traversal can disagree.
+    Callers discard the attempt and open a new transaction.
+    """
+
+    def __init__(self, project_key: str) -> None:
+        self.project_key = project_key
+        super().__init__(
+            f"Project '{project_key}' revision changed during the read"
+        )
+
+
 def _validate_relationship_type(rel_type: str) -> str:
     """
     Validate and return relationship type name.
@@ -213,7 +229,13 @@ class Neo4jClient(LoggerMixin):
 
     @asynccontextmanager
     async def graph_read(self) -> AsyncIterator[None]:
-        """Read graph state and revision from one isolated snapshot transaction."""
+        """Run queries in one read transaction.
+
+        This is not a frozen snapshot. Each statement sees the latest commit
+        at the time that statement starts. Impact reads must compare the
+        project revision before and after their graph queries via
+        ``graph_read_checked``.
+        """
         async with self.session() as session:
             async with await session.begin_transaction(timeout=self._settings.query_timeout) as tx:
                 token = self._transaction.set(tx)
@@ -221,6 +243,29 @@ class Neo4jClient(LoggerMixin):
                     yield
                 finally:
                     self._transaction.reset(token)
+
+    @asynccontextmanager
+    async def graph_read_checked(self, project_key: str) -> AsyncIterator[int]:
+        """Yield the revision observed before graph work.
+
+        Raises ``StaleReadError`` when the revision changes before the
+        attempt finishes, including when a graph error such as a missing
+        node races with that change. The in-progress result is discarded.
+        A stable revision re-raises the original graph error unchanged.
+        """
+        async with self.graph_read():
+            revision = await self.get_project_revision(project_key)
+            try:
+                yield revision
+            except StaleReadError:
+                raise
+            except Exception as exc:
+                if await self.get_project_revision(project_key) != revision:
+                    raise StaleReadError(project_key) from exc
+                raise
+            else:
+                if await self.get_project_revision(project_key) != revision:
+                    raise StaleReadError(project_key)
 
     async def execute_query(
         self,

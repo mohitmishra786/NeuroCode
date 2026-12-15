@@ -2,9 +2,11 @@
 Bounded, project-scoped change impact analysis service.
 
 Runs deterministic breadth-first reachability over confirmed dependency
-edges (``CALLS``, ``IMPORTS``, ``INHERITS``) inside a single Neo4j read
-snapshot so returned paths and committed project revisions stay mutually
-consistent during concurrent writes.
+edges (``CALLS``, ``IMPORTS``, ``INHERITS``). Each attempt reads the
+project revision before any graph lookup and again after the last lookup.
+A mismatch discards the attempt. A bounded number of fresh transactions
+is tried; sustained writes produce an explicit retryable error instead of
+a result labeled with a revision it did not fully observe.
 
 All results represent static reachability over confirmed graph edges --
 never definite runtime breakage. Unresolved dynamic calls, reflection,
@@ -13,15 +15,15 @@ and runtime-only dispatch are excluded.
 Requires Python 3.11+.
 """
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Any
+from typing import Any, TypeVar
 
 from pydantic import BaseModel, Field
 
-from graph_db.neo4j_client import Neo4jClient
+from graph_db.neo4j_client import Neo4jClient, StaleReadError
 
 ALLOWED_RELATIONSHIPS: frozenset[str] = frozenset({"CALLS", "IMPORTS", "INHERITS"})
 DEFAULT_RELATIONSHIPS: tuple[str, ...] = ("CALLS", "IMPORTS", "INHERITS")
@@ -36,6 +38,9 @@ MAX_LIMIT = 500
 MAX_TRAVERSAL_NODES = 2000
 MAX_STEP_EDGES = 5000
 MAX_OWNERSHIP_DEPTH = 6
+MAX_CONSISTENCY_ATTEMPTS = 5
+
+_ResultT = TypeVar("_ResultT")
 
 IMPACT_DISCLAIMER = (
     "Static reachability over confirmed CALLS, IMPORTS, and INHERITS edges; "
@@ -62,6 +67,18 @@ class ImpactNotFoundError(Exception):
 
 class ImpactValidationError(Exception):
     """Raised when query parameters or project membership checks fail."""
+
+
+class ImpactRetryableError(Exception):
+    """Every attempt saw a newer project commit before the read finished."""
+
+    def __init__(self, project_key: str, attempts: int) -> None:
+        self.project_key = project_key
+        self.attempts = attempts
+        super().__init__(
+            f"Project '{project_key}' changed during each of {attempts} "
+            "impact reads; retry the request"
+        )
 
 
 class ImpactEdge(BaseModel):
@@ -381,6 +398,28 @@ class ImpactAnalysisService:
         else:
             yield
 
+    async def _read_consistently(
+        self,
+        client: Neo4jClient,
+        project_key: str,
+        build: Callable[[int], Awaitable[_ResultT]],
+    ) -> _ResultT:
+        """Return one result whose graph reads all saw ``revision``.
+
+        ``build`` must perform every graph lookup, including early returns
+        and follow-up metadata reads, before it returns. The revision it
+        stamps is the value observed before that work. A newer commit
+        discards the whole object; it is never relabeled with the later
+        revision.
+        """
+        for _attempt in range(MAX_CONSISTENCY_ATTEMPTS):
+            try:
+                async with client.graph_read_checked(project_key) as revision:
+                    return await build(revision)
+            except StaleReadError:
+                continue
+        raise ImpactRetryableError(project_key, MAX_CONSISTENCY_ATTEMPTS)
+
     def _validate_bounds(
         self,
         max_depth: int,
@@ -403,7 +442,7 @@ class ImpactAnalysisService:
         client: Neo4jClient,
         node_id: str,
         project: str | None,
-    ) -> tuple[ImpactTargetNode, str, int]:
+    ) -> tuple[ImpactTargetNode, str]:
         record = await client.get_impact_node(node_id)
         if record is None:
             raise ImpactNotFoundError(f"Node not found: {node_id}")
@@ -419,8 +458,7 @@ class ImpactAnalysisService:
                 f"Node '{node.id}' belongs to project '{node_project}', "
                 f"not '{project}'"
             )
-        revision = await client.get_project_revision(node_project)
-        return node, node_project, revision
+        return node, node_project
 
     async def _expand_ownership_seeds(
         self,
@@ -655,11 +693,13 @@ class ImpactAnalysisService:
         """Analyze incoming dependents and outgoing dependencies for a node."""
         self._validate_bounds(max_depth, limit=limit, offset=offset)
         rel_types = parse_relationship_filter(relationships)
+        if "::" not in node_id:
+            async with self._read_snapshot(client):
+                await self._resolve_start(client, node_id, project)
+            raise ImpactNotFoundError(f"Node not found: {node_id}")
 
-        async with self._read_snapshot(client):
-            start, project_key, revision = await self._resolve_start(
-                client, node_id, project
-            )
+        async def build(revision: int) -> ImpactAnalysisResponse:
+            start, project_key = await self._resolve_start(client, node_id, project)
             seeds, own_truncated = await self._expand_ownership_seeds(
                 client, start, project_key
             )
@@ -669,41 +709,43 @@ class ImpactAnalysisService:
             all_outgoing, out_truncated = await self._traverse(
                 client, start, project_key, seeds, rel_types, "outgoing", max_depth
             )
+            affected_modules = self._build_affected_modules(all_incoming, project_key)
+            affected_tests = [
+                item
+                for item in all_incoming
+                if is_potential_test_node(item.id, item.name, item.type, item.file_path)
+            ]
+            paged_incoming = all_incoming[offset : offset + limit]
+            paged_outgoing = all_outgoing[offset : offset + limit]
+            summary = ImpactSummary(
+                direct_incoming=sum(1 for item in all_incoming if item.depth == 1),
+                indirect_incoming=sum(1 for item in all_incoming if item.depth > 1),
+                outgoing=len(all_outgoing),
+                affected_modules=len(affected_modules),
+                affected_tests=len(affected_tests),
+            )
+            return ImpactAnalysisResponse(
+                node=start,
+                project=project_key,
+                revision=revision,
+                max_depth=max_depth,
+                relationships=rel_types,
+                incoming=paged_incoming,
+                outgoing=paged_outgoing,
+                affected_modules=affected_modules[:limit],
+                affected_tests=affected_tests[:limit],
+                total_incoming=len(all_incoming),
+                total_outgoing=len(all_outgoing),
+                has_more_incoming=(offset + limit) < len(all_incoming),
+                has_more_outgoing=(offset + limit) < len(all_outgoing),
+                limit=limit,
+                offset=offset,
+                truncated=own_truncated or in_truncated or out_truncated,
+                summary=summary,
+            )
 
-        affected_modules = self._build_affected_modules(all_incoming, project_key)
-        affected_tests = [
-            item
-            for item in all_incoming
-            if is_potential_test_node(item.id, item.name, item.type, item.file_path)
-        ]
-
-        paged_incoming = all_incoming[offset : offset + limit]
-        paged_outgoing = all_outgoing[offset : offset + limit]
-        summary = ImpactSummary(
-            direct_incoming=sum(1 for item in all_incoming if item.depth == 1),
-            indirect_incoming=sum(1 for item in all_incoming if item.depth > 1),
-            outgoing=len(all_outgoing),
-            affected_modules=len(affected_modules),
-            affected_tests=len(affected_tests),
-        )
-        return ImpactAnalysisResponse(
-            node=start,
-            project=project_key,
-            revision=revision,
-            max_depth=max_depth,
-            relationships=rel_types,
-            incoming=paged_incoming,
-            outgoing=paged_outgoing,
-            affected_modules=affected_modules[:limit],
-            affected_tests=affected_tests[:limit],
-            total_incoming=len(all_incoming),
-            total_outgoing=len(all_outgoing),
-            has_more_incoming=(offset + limit) < len(all_incoming),
-            has_more_outgoing=(offset + limit) < len(all_outgoing),
-            limit=limit,
-            offset=offset,
-            truncated=own_truncated or in_truncated or out_truncated,
-            summary=summary,
+        return await self._read_consistently(
+            client, extract_project_key(node_id), build
         )
 
     async def get_callers(
@@ -718,28 +760,34 @@ class ImpactAnalysisService:
     ) -> CallersResponse:
         """Get incoming CALLS paths for a node (direct by default)."""
         self._validate_bounds(max_depth, limit=limit, offset=offset)
-        async with self._read_snapshot(client):
-            start, project_key, revision = await self._resolve_start(
-                client, node_id, project
-            )
+        if "::" not in node_id:
+            async with self._read_snapshot(client):
+                await self._resolve_start(client, node_id, project)
+            raise ImpactNotFoundError(f"Node not found: {node_id}")
+
+        async def build(revision: int) -> CallersResponse:
+            start, project_key = await self._resolve_start(client, node_id, project)
             seeds, own_truncated = await self._expand_ownership_seeds(
                 client, start, project_key
             )
             all_callers, call_truncated = await self._traverse(
                 client, start, project_key, seeds, ["CALLS"], "incoming", max_depth
             )
+            return CallersResponse(
+                node=start,
+                project=project_key,
+                revision=revision,
+                max_depth=max_depth,
+                callers=all_callers[offset : offset + limit],
+                total=len(all_callers),
+                has_more=(offset + limit) < len(all_callers),
+                limit=limit,
+                offset=offset,
+                truncated=own_truncated or call_truncated,
+            )
 
-        return CallersResponse(
-            node=start,
-            project=project_key,
-            revision=revision,
-            max_depth=max_depth,
-            callers=all_callers[offset : offset + limit],
-            total=len(all_callers),
-            has_more=(offset + limit) < len(all_callers),
-            limit=limit,
-            offset=offset,
-            truncated=own_truncated or call_truncated,
+        return await self._read_consistently(
+            client, extract_project_key(node_id), build
         )
 
     async def get_callees(
@@ -754,28 +802,34 @@ class ImpactAnalysisService:
     ) -> CalleesResponse:
         """Get outgoing CALLS paths for a node (direct by default)."""
         self._validate_bounds(max_depth, limit=limit, offset=offset)
-        async with self._read_snapshot(client):
-            start, project_key, revision = await self._resolve_start(
-                client, node_id, project
-            )
+        if "::" not in node_id:
+            async with self._read_snapshot(client):
+                await self._resolve_start(client, node_id, project)
+            raise ImpactNotFoundError(f"Node not found: {node_id}")
+
+        async def build(revision: int) -> CalleesResponse:
+            start, project_key = await self._resolve_start(client, node_id, project)
             seeds, own_truncated = await self._expand_ownership_seeds(
                 client, start, project_key
             )
             all_callees, call_truncated = await self._traverse(
                 client, start, project_key, seeds, ["CALLS"], "outgoing", max_depth
             )
+            return CalleesResponse(
+                node=start,
+                project=project_key,
+                revision=revision,
+                max_depth=max_depth,
+                callees=all_callees[offset : offset + limit],
+                total=len(all_callees),
+                has_more=(offset + limit) < len(all_callees),
+                limit=limit,
+                offset=offset,
+                truncated=own_truncated or call_truncated,
+            )
 
-        return CalleesResponse(
-            node=start,
-            project=project_key,
-            revision=revision,
-            max_depth=max_depth,
-            callees=all_callees[offset : offset + limit],
-            total=len(all_callees),
-            has_more=(offset + limit) < len(all_callees),
-            limit=limit,
-            offset=offset,
-            truncated=own_truncated or call_truncated,
+        return await self._read_consistently(
+            client, extract_project_key(node_id), build
         )
 
     async def get_dependency_path(
@@ -792,7 +846,7 @@ class ImpactAnalysisService:
         self._validate_bounds(max_depth)
         rel_types = parse_relationship_filter(relationships)
 
-        async with self._read_snapshot(client):
+        async def build(revision: int) -> DependencyPathResponse:
             from_rec = await client.get_impact_node(from_id)
             if from_rec is None:
                 raise ImpactNotFoundError(f"Source node not found: {from_id}")
@@ -817,7 +871,6 @@ class ImpactAnalysisService:
                     f"Nodes belong to project '{from_project}', not '{project}'"
                 )
 
-            revision = await client.get_project_revision(from_project)
             if from_node.id == to_node.id:
                 return DependencyPathResponse(
                     from_node=from_node,
@@ -886,6 +939,13 @@ class ImpactAnalysisService:
                 truncated=truncated,
             )
 
+        if "::" not in from_id:
+            async with self._read_snapshot(client):
+                return await build(0)
+        return await self._read_consistently(
+            client, extract_project_key(from_id), build
+        )
+
     async def get_affected_tests(
         self,
         client: Neo4jClient,
@@ -900,35 +960,40 @@ class ImpactAnalysisService:
         """Identify potentially affected tests using the documented naming heuristic."""
         self._validate_bounds(max_depth, limit=limit, offset=offset)
         rel_types = parse_relationship_filter(relationships)
+        if "::" not in node_id:
+            async with self._read_snapshot(client):
+                await self._resolve_start(client, node_id, project)
+            raise ImpactNotFoundError(f"Node not found: {node_id}")
 
-        async with self._read_snapshot(client):
-            start, project_key, revision = await self._resolve_start(
-                client, node_id, project
-            )
+        async def build(revision: int) -> AffectedTestsResponse:
+            start, project_key = await self._resolve_start(client, node_id, project)
             seeds, own_truncated = await self._expand_ownership_seeds(
                 client, start, project_key
             )
             all_incoming, in_truncated = await self._traverse(
                 client, start, project_key, seeds, rel_types, "incoming", max_depth
             )
+            matching_tests = [
+                item
+                for item in all_incoming
+                if is_potential_test_node(item.id, item.name, item.type, item.file_path)
+            ]
+            return AffectedTestsResponse(
+                node=start,
+                project=project_key,
+                revision=revision,
+                max_depth=max_depth,
+                relationships=rel_types,
+                tests=matching_tests[offset : offset + limit],
+                total=len(matching_tests),
+                has_more=(offset + limit) < len(matching_tests),
+                limit=limit,
+                offset=offset,
+                truncated=own_truncated or in_truncated,
+            )
 
-        matching_tests = [
-            item
-            for item in all_incoming
-            if is_potential_test_node(item.id, item.name, item.type, item.file_path)
-        ]
-        return AffectedTestsResponse(
-            node=start,
-            project=project_key,
-            revision=revision,
-            max_depth=max_depth,
-            relationships=rel_types,
-            tests=matching_tests[offset : offset + limit],
-            total=len(matching_tests),
-            has_more=(offset + limit) < len(matching_tests),
-            limit=limit,
-            offset=offset,
-            truncated=own_truncated or in_truncated,
+        return await self._read_consistently(
+            client, extract_project_key(node_id), build
         )
 
 

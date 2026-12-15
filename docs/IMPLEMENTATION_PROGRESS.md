@@ -754,6 +754,43 @@ Blocked / Deferred (with justification).
 - **Commit SHAs:** `e51df7b` (incremental closure integrity & watcher retry),
   `7210015` (impact fixture & expected contract), `77a1a20` (impact service &
   routes), `5e0814a` (frontend ImpactPanel & E2E), plus final docs/config commit.
-- **Next milestone:** Phase 6 can safely start.
+- **Next milestone:** Phase 5 remediation (independent review of `a89d414`),
+  then Phase 6 source navigation. The "Phase 6 can safely start" note above
+  was written before that review.
+
+---
+
+## Phase 5 remediation — Impact correctness (review of `a89d414`)
+
+- **Priority:** P0 (blocking Phase 6)
+- **Status:** In progress
+- **Preflight (test-only, `749fa92`):** disposable Neo4j fixtures no longer
+  share the fixed name `neurocode-it`. Each fixture uses a unique container
+  name, a Docker-assigned loopback Bolt port, and the returned container ID
+  for logs and `docker rm`. Docker unavailable still skips; a non-zero
+  `docker run` fails the test with redacted stderr. Verified by two
+  consecutive runs of
+  `tests/test_incremental_integration.py::TestIncrementalLifecycle::test_noop_update_writes_nothing`
+  (both exit 0) and by parallel runs of that test and
+  `tests/test_differential.py::TestNamedDifferentialScenarios::test_caller_only_edits`
+  (both exit 0, no leftover `neurocode-it` containers).
+- **Step 1 — mixed revisions:** Verified.
+  - **Reproduced before the fix:** `test_read_does_not_pair_old_revision_with_a_newer_caller`
+    failed because a response marked revision 1 contained
+    `one::new.py::another`, which the writer committed at revision 2 while
+    the reader was paused inside the first `get_dependency_frontier` call.
+  - **Fix:** `Neo4jClient.graph_read_checked` reads the project revision
+    before graph work and again after the last lookup. Impact, callers,
+    callees, dependency paths, and affected tests discard a torn attempt
+    (including early returns, metadata lookups, and deletion) and retry up
+    to 5 times. A mixed payload is never relabeled with the newer revision.
+    Sustained writes raise `ImpactRetryableError`, mapped to HTTP 409
+    `error.retryable: true`.
+  - **Checks:** `ruff` clean and `mypy` clean on the touched modules.
+    `pytest tests/test_impact_unit.py tests/test_impact_integration.py -q`
+    — **12 passed** against disposable Neo4j 5.26.
+- **Steps 2–4:** Pending.
+- **Next milestone:** Step 2 — reject stale frontend impact results during
+  the initial request.
 
 ---

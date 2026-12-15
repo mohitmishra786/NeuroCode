@@ -14,6 +14,7 @@ from graph_db.impact_service import (
     is_potential_test_node,
     parse_relationship_filter,
 )
+from graph_db.neo4j_client import StaleReadError
 
 
 class _FakeImpactClient:
@@ -34,6 +35,22 @@ class _FakeImpactClient:
     @asynccontextmanager
     async def graph_read(self) -> Any:
         yield
+
+    @asynccontextmanager
+    async def graph_read_checked(self, project_key: str) -> Any:
+        async with self.graph_read():
+            revision = await self.get_project_revision(project_key)
+            try:
+                yield revision
+            except StaleReadError:
+                raise
+            except Exception as exc:
+                if await self.get_project_revision(project_key) != revision:
+                    raise StaleReadError(project_key) from exc
+                raise
+            else:
+                if await self.get_project_revision(project_key) != revision:
+                    raise StaleReadError(project_key)
 
     async def get_impact_node(self, node_id: str) -> dict[str, Any] | None:
         return self.nodes.get(node_id)
@@ -264,5 +281,52 @@ async def test_http_routes_handle_slashed_ids_and_validation_errors() -> None:
                 f"/graph/impact/{target}", params={"max_depth": 11}
             )
             assert bad_depth.status_code == 422
+    finally:
+        app.dependency_overrides.clear()
+
+
+class _RacingRevisionClient(_FakeImpactClient):
+    """Every revision read observes a newer commit."""
+
+    async def get_project_revision(self, project_key: str) -> int:
+        self.revision += 1
+        return self.revision
+
+
+async def test_http_impact_is_retryable_when_revision_never_stabilizes() -> None:
+    nodes = {
+        "p::target.py::fn": {
+            "id": "p::target.py::fn",
+            "name": "fn",
+            "labels": ["Function"],
+            "qualified_name": "target.fn",
+            "line_number": 1,
+        }
+    }
+    fake = _RacingRevisionClient(nodes=nodes, revision=0)
+    app.dependency_overrides[require_neo4j_client] = lambda: fake
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+            target = "p::target.py::fn"
+            routes = [
+                f"/graph/impact/{target}",
+                f"/graph/callers/{target}",
+                f"/graph/callees/{target}",
+                f"/graph/affected-tests/{target}",
+            ]
+            for route in routes:
+                resp = await http.get(route, params={"relationships": "CALLS"})
+                assert resp.status_code == 409, route
+                error = resp.json()["error"]
+                assert error["retryable"] is True
+                assert error["project"] == "p"
+                assert "retry" in error["message"]
+            same = await http.get(
+                "/graph/dependency-path",
+                params={"from": target, "to": target},
+            )
+            assert same.status_code == 409
+            assert same.json()["error"]["retryable"] is True
     finally:
         app.dependency_overrides.clear()

@@ -29,6 +29,7 @@ from graph_db.impact_service import (
     DependencyPathResponse,
     ImpactAnalysisResponse,
     ImpactNotFoundError,
+    ImpactRetryableError,
     ImpactValidationError,
     impact_service,
 )
@@ -684,6 +685,15 @@ async def get_node(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+def _retryable_detail(exc: ImpactRetryableError) -> dict[str, object]:
+    """Body for a read that stayed inconsistent for every bounded attempt."""
+    return {
+        "retryable": True,
+        "message": str(exc),
+        "project": exc.project_key,
+    }
+
+
 def _resolve_relationship_param(
     relationships: str | None, relationship: str | None
 ) -> str | None:
@@ -728,6 +738,8 @@ async def get_node_impact(
         raise HTTPException(status_code=404, detail=str(e))
     except ImpactValidationError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except ImpactRetryableError as e:
+        raise HTTPException(status_code=409, detail=_retryable_detail(e))
     except Exception as e:
         logger.error("impact_analysis_failed", node_id=node_id, error=str(e))
         raise HTTPException(status_code=500, detail=str(e))
@@ -756,6 +768,8 @@ async def get_node_callers(
         raise HTTPException(status_code=404, detail=str(e))
     except ImpactValidationError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except ImpactRetryableError as e:
+        raise HTTPException(status_code=409, detail=_retryable_detail(e))
     except Exception as e:
         logger.error("get_callers_failed", node_id=node_id, error=str(e))
         raise HTTPException(status_code=500, detail=str(e))
@@ -784,6 +798,8 @@ async def get_node_callees(
         raise HTTPException(status_code=404, detail=str(e))
     except ImpactValidationError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except ImpactRetryableError as e:
+        raise HTTPException(status_code=409, detail=_retryable_detail(e))
     except Exception as e:
         logger.error("get_callees_failed", node_id=node_id, error=str(e))
         raise HTTPException(status_code=500, detail=str(e))
@@ -814,6 +830,8 @@ async def get_dependency_path(
         raise HTTPException(status_code=404, detail=str(e))
     except ImpactValidationError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except ImpactRetryableError as e:
+        raise HTTPException(status_code=409, detail=_retryable_detail(e))
     except Exception as e:
         logger.error(
             "dependency_path_failed",
@@ -851,6 +869,8 @@ async def get_affected_tests(
         raise HTTPException(status_code=404, detail=str(e))
     except ImpactValidationError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except ImpactRetryableError as e:
+        raise HTTPException(status_code=409, detail=_retryable_detail(e))
     except Exception as e:
         logger.error("affected_tests_failed", node_id=node_id, error=str(e))
         raise HTTPException(status_code=500, detail=str(e))

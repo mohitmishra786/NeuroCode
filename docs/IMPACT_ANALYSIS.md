@@ -64,10 +64,17 @@ When the selected starting node is a **Module** or a **Class**:
   end, and every intermediate edge are constrained to the same project prefix.
   Cross-project `dependency-path` queries and mismatched `?project=` filters are
   rejected with HTTP `400`.
-- **Snapshot consistency:** Each query runs inside a single Neo4j read
-  transaction (`Neo4jClient.graph_read()`), so returned paths and the reported
-  `revision` always match one committed graph state even during concurrent
-  incremental writes.
+- **Revision consistency:** Neo4j community read transactions are READ
+  COMMITTED, so a single `graph_read()` transaction does not freeze the
+  graph for the whole attempt. Each impact read loads the project revision
+  before any graph lookup and again after the last lookup, including early
+  returns and follow-up node metadata. If the revision changed, the attempt
+  is discarded and repeated in a fresh transaction (up to 5 times). A
+  successful response pairs one revision with only the graph state observed
+  at that revision. It is never relabeled with a newer revision. If every
+  attempt races a commit, the API returns HTTP 409 with
+  `error.retryable: true` and does not return a mixed result. Deleting or
+  replacing a symbol during the read is handled the same way.
 
 ## Affected-Test Identification (Naming Heuristic)
 

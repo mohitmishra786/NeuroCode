@@ -12,8 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Phase 5 — Change Impact Analysis:**
   - Reusable bounded traversal service (`backend/graph_db/impact_service.py`)
-    using single-snapshot Neo4j read transactions (`Neo4jClient.graph_read()`)
-    for consistent paths and revisions under concurrent writes
+    with revision bracketing (`Neo4jClient.graph_read_checked()`) so a
+    response's paths and `revision` come from one committed project state
   - New REST endpoints: `GET /graph/impact/{node_id:path}`,
     `GET /graph/callers/{node_id:path}`, `GET /graph/callees/{node_id:path}`,
     `GET /graph/dependency-path`, and `GET /graph/affected-tests/{node_id:path}`
@@ -30,6 +30,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Impact reads no longer mix revisions:** a Neo4j read transaction does not
+  freeze the graph. Impact, callers, callees, dependency-path, and
+  affected-tests queries re-check the project revision after the last lookup,
+  discard a torn attempt, and return HTTP 409 (`error.retryable: true`) when
+  every bounded attempt races a commit. A mixed graph is never labeled with
+  the newer revision.
 - **Incomplete incremental closure safety:** `_apply_updates` / `_parse_closure`
   no longer swallow read/parse failures on changed files or unchanged closure
   importers/dependencies; incomplete project batches abort before Neo4j writes,
