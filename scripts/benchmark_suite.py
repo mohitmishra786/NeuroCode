@@ -703,6 +703,8 @@ async def _measure_neo4j_workloads(
 
     client = await _connect_client(neo4j_ctrl.uri)
     results: dict[str, Any] = {}
+    current_stage = "ingest_and_reindex"
+    current_substep = "empty_ingest"
 
     try:
         # Prepare parsed canonical modules outside timed DB write, then time full end-to-end parse+store
@@ -710,14 +712,17 @@ async def _measure_neo4j_workloads(
         t_ing0 = time.perf_counter()
         pp = ProjectParser(project_dir, project_key=manifest.project_key)
         packages, modules, relationships = await asyncio.to_thread(pp.parse_project)
-        stats_ingest = await store_project_index(
-            client,
-            pp.project,
-            packages,
-            modules,
-            relationships,
-            root_dir=project_dir,
-            parse_errors=pp.errors or None,
+        stats_ingest = await asyncio.wait_for(
+            store_project_index(
+                client,
+                pp.project,
+                packages,
+                modules,
+                relationships,
+                root_dir=project_dir,
+                parse_errors=pp.errors or None,
+            ),
+            timeout=max_stage_seconds,
         )
         ingest_ms = (time.perf_counter() - t_ing0) * 1000.0
         ingest_counts = {
@@ -726,33 +731,48 @@ async def _measure_neo4j_workloads(
             "write_transactions": client.write_transactions,
             "revision": stats_ingest.revision,
         }
+        results["ingest_and_reindex"] = {
+            "status": "in_progress",
+            "empty_ingest_ms": round(ingest_ms, 3),
+            "empty_ingest_queries": ingest_counts,
+            "neo4j_mem": neo4j_ctrl.memory_usage_str(),
+            "python_rss_mib": current_python_rss_mib(),
+        }
 
+        current_substep = "shadow_ingest"
         # Index companion shadow project too (isolation check)
         pp_sh = ProjectParser(shadow_dir, project_key=manifest.shadow_project_key)
         sh_pkgs, sh_mods, sh_rels = await asyncio.to_thread(pp_sh.parse_project)
-        await store_project_index(
-            client,
-            pp_sh.project,
-            sh_pkgs,
-            sh_mods,
-            sh_rels,
-            root_dir=shadow_dir,
-            parse_errors=pp_sh.errors or None,
+        await asyncio.wait_for(
+            store_project_index(
+                client,
+                pp_sh.project,
+                sh_pkgs,
+                sh_mods,
+                sh_rels,
+                root_dir=shadow_dir,
+                parse_errors=pp_sh.errors or None,
+            ),
+            timeout=max_stage_seconds,
         )
 
+        current_substep = "unchanged_reindex"
         # Unchanged reindex
         client.reset_counters()
         t_re0 = time.perf_counter()
         pp_re = ProjectParser(project_dir, project_key=manifest.project_key)
         pkgs_re, mods_re, rels_re = await asyncio.to_thread(pp_re.parse_project)
-        stats_reindex = await store_project_index(
-            client,
-            pp_re.project,
-            pkgs_re,
-            mods_re,
-            rels_re,
-            root_dir=project_dir,
-            parse_errors=pp_re.errors or None,
+        stats_reindex = await asyncio.wait_for(
+            store_project_index(
+                client,
+                pp_re.project,
+                pkgs_re,
+                mods_re,
+                rels_re,
+                root_dir=project_dir,
+                parse_errors=pp_re.errors or None,
+            ),
+            timeout=max_stage_seconds,
         )
         reindex_ms = (time.perf_counter() - t_re0) * 1000.0
         reindex_counts = {
@@ -779,6 +799,9 @@ async def _measure_neo4j_workloads(
             "neo4j_mem": neo4j_ctrl.memory_usage_str(),
             "python_rss_mib": current_python_rss_mib(),
         }
+
+        current_stage = "explorer_and_source"
+        current_substep = "explorer_queries"
 
         # --------------------------------------------------------------
         # Explorer & source benchmarks (cold + >=20 warm observations)
@@ -905,6 +928,8 @@ async def _measure_neo4j_workloads(
                 "depths": by_depth,
             }
 
+        current_stage = "impact"
+        current_substep = "impact_probes"
         results["impact"] = {
             "status": "passed"
             if all(p["correctness_ok"] for p in impact_probes.values())
@@ -916,6 +941,8 @@ async def _measure_neo4j_workloads(
         # --------------------------------------------------------------
         # Restart catch-up (no changes vs offline edit)
         # --------------------------------------------------------------
+        current_stage = "restart_catchup"
+        current_substep = "restart_noop"
         watch_svc = WatchService()
         # No-change restart scan
         client.reset_counters()
@@ -951,6 +978,8 @@ async def _measure_neo4j_workloads(
             "python_rss_mib": current_python_rss_mib(),
         }
 
+        current_stage = "incremental_updates"
+        current_substep = "edit_plan"
         # --------------------------------------------------------------
         # Incremental edit plan + controlled failure & retry + reference DB check
         # --------------------------------------------------------------
@@ -1129,7 +1158,6 @@ async def _measure_neo4j_workloads(
 
         # Restore original diamond_base_path in case caller inspects workspace (though workload is temp)
         _ = orig_diamond
-        _ = max_stage_seconds
         _ = t_inc_start
 
         revisions = [s["revision"] for s in incremental_steps] + [retried_step["revision"]]
@@ -1155,6 +1183,30 @@ async def _measure_neo4j_workloads(
             "reference_edge_count": len(reference_snapshot["edges"]),
             "neo4j_mem": neo4j_ctrl.memory_usage_str(),
         }
+        return results
+    except Exception as exc:
+        err_msg = sanitize_text(f"{type(exc).__name__}: {exc}")
+        stage_entry = results.get(current_stage)
+        if not isinstance(stage_entry, dict):
+            stage_entry = {}
+        stage_entry["status"] = "failed"
+        stage_entry["failed_substep"] = current_substep
+        stage_entry["error"] = err_msg
+        stage_entry["neo4j_mem"] = neo4j_ctrl.memory_usage_str()
+        stage_entry["python_rss_mib"] = current_python_rss_mib()
+        results[current_stage] = stage_entry
+        for downstream in (
+            "ingest_and_reindex",
+            "explorer_and_source",
+            "impact",
+            "restart_catchup",
+            "incremental_updates",
+        ):
+            if downstream not in results:
+                results[downstream] = {
+                    "status": "blocked",
+                    "blocked_by": f"{current_stage}.{current_substep}",
+                }
         return results
     finally:
         await client.close()
@@ -1427,6 +1479,30 @@ async def _measure_git_comparison(
             "refusal_latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
         }
 
+    if manifest.file_count > MAX_SNAPSHOT_FILES and "base" in commits and "small" in commits:
+        t0 = time.perf_counter()
+        over_status = None
+        over_code = None
+        try:
+            await read_two_snapshots(
+                fake_client,  # type: ignore[arg-type]
+                project_key=manifest.project_key,
+                mode="commits",
+                base_selector=commits["base"],
+                target_selector=commits["small"],
+            )
+        except GitCompareError as exc:
+            over_status = exc.status_code
+            over_code = exc.code
+        out["over_limit_refusals"][f"{manifest.file_count}_files"] = {
+            "status": "passed"
+            if over_status == 413 and over_code == "snapshot_too_large"
+            else "failed",
+            "http_status": over_status,
+            "error_code": over_code,
+            "refusal_latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+        }
+
     statuses = [
         v.get("status")
         for bucket in (
@@ -1467,30 +1543,48 @@ def render_markdown_report(report: dict[str, Any]) -> str:
         )
     if "ingest_and_reindex" in stages:
         ir = stages["ingest_and_reindex"]
-        lines.append(
-            f"| Ingest & Reindex | {ir['status']} | empty {ir['empty_ingest_ms']} ms ({ir['empty_ingest_queries']['write_queries']} writes), reindex {ir['unchanged_reindex_ms']} ms | Neo4j {ir['neo4j_mem']}, RSS {ir['python_rss_mib']} MiB |"
-        )
+        if ir.get("status") in ("failed", "blocked") and "empty_ingest_ms" not in ir:
+            detail = ir.get("error") or ir.get("blocked_by") or "failed"
+            lines.append(f"| Ingest & Reindex | {ir['status']} | {detail} | {ir.get('neo4j_mem', '—')} |")
+        else:
+            empty_writes = ir.get("empty_ingest_queries", {}).get("write_queries", "—")
+            reidx = ir.get("unchanged_reindex_ms", f"failed ({ir.get('failed_substep', 'reindex')})")
+            lines.append(
+                f"| Ingest & Reindex | {ir['status']} | empty {ir.get('empty_ingest_ms', '—')} ms ({empty_writes} writes), reindex {reidx} | Neo4j {ir.get('neo4j_mem', '—')}, RSS {ir.get('python_rss_mib', '—')} MiB |"
+            )
     if "restart_catchup" in stages:
         rc = stages["restart_catchup"]
-        lines.append(
-            f"| Restart Catch-up | {rc['status']} | noop {rc['noop_scan_ms']} ms, offline edit {rc['offline_edit_scan_ms']} ms | RSS {rc['python_rss_mib']} MiB |"
-        )
+        if rc.get("status") in ("failed", "blocked"):
+            lines.append(f"| Restart Catch-up | {rc['status']} | {rc.get('error') or rc.get('blocked_by')} | — |")
+        else:
+            lines.append(
+                f"| Restart Catch-up | {rc['status']} | noop {rc['noop_scan_ms']} ms, offline edit {rc['offline_edit_scan_ms']} ms | RSS {rc['python_rss_mib']} MiB |"
+            )
     if "incremental_updates" in stages:
         iu = stages["incremental_updates"]
-        lines.append(
-            f"| Incremental & Retry | {iu['status']} | {len(iu['steps'])} steps + retry, ref_eq={iu['matches_clean_reference_graph']} | Neo4j {iu['neo4j_mem']} |"
-        )
+        if iu.get("status") in ("failed", "blocked"):
+            lines.append(f"| Incremental & Retry | {iu['status']} | {iu.get('error') or iu.get('blocked_by')} | — |")
+        else:
+            lines.append(
+                f"| Incremental & Retry | {iu['status']} | {len(iu['steps'])} steps + retry, ref_eq={iu['matches_clean_reference_graph']} | Neo4j {iu['neo4j_mem']} |"
+            )
     if "explorer_and_source" in stages:
         es = stages["explorer_and_source"]
-        lines.append(
-            f"| Explorer & Source | {es['status']} | root warm med {es['root']['warm']['median_ms']} ms (p95 {es['root']['warm']['p95_ms']} ms), source med {es['source_excerpt']['warm']['median_ms']} ms | — |"
-        )
+        if es.get("status") in ("failed", "blocked"):
+            lines.append(f"| Explorer & Source | {es['status']} | {es.get('error') or es.get('blocked_by')} | — |")
+        else:
+            lines.append(
+                f"| Explorer & Source | {es['status']} | root warm med {es['root']['warm']['median_ms']} ms (p95 {es['root']['warm']['p95_ms']} ms), source med {es['source_excerpt']['warm']['median_ms']} ms | — |"
+            )
     if "impact" in stages:
         im = stages["impact"]
-        hub_d3 = im["probes"]["hub"]["depths"]["depth_3"]
-        lines.append(
-            f"| Impact | {im['status']} | hub d3 med {hub_d3['latency']['median_ms']} ms ({hub_d3['median_queries']} queries) | — |"
-        )
+        if im.get("status") in ("failed", "blocked"):
+            lines.append(f"| Impact | {im['status']} | {im.get('error') or im.get('blocked_by')} | — |")
+        else:
+            hub_d3 = im["probes"]["hub"]["depths"]["depth_3"]
+            lines.append(
+                f"| Impact | {im['status']} | hub d3 med {hub_d3['latency']['median_ms']} ms ({hub_d3['median_queries']} queries) | — |"
+            )
     if "git_comparison" in stages:
         gc = stages["git_comparison"]
         elig = gc.get("eligible_comparisons", {})
