@@ -14,17 +14,17 @@ import asyncio
 import statistics
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, TypeVar
+from typing import TypeVar
 
 # Add backend to path
 sys.path.insert(0, str(Path(__file__).parent.parent / "backend"))
 
-from parser.project_parser import ProjectParser
-from merkle.hash_calculator import HashCalculator
 from graph_db.neo4j_client import Neo4jClient
+from merkle.hash_calculator import HashCalculator
+from parser.project_parser import ProjectParser
 from utils.logger import configure_logging, get_logger
-
 
 configure_logging()
 logger = get_logger("benchmark")
@@ -98,7 +98,7 @@ def print_stats(stats: dict) -> None:
 
 async def run_benchmarks(codebase_path: Path) -> None:
     """Run all benchmarks."""
-    print(f"\n=== NeuroCode Benchmarks ===")
+    print("\n=== NeuroCode Benchmarks ===")
     print(f"Codebase: {codebase_path}")
 
     # Find Python files
@@ -121,20 +121,40 @@ async def run_benchmarks(codebase_path: Path) -> None:
     )
     print_stats(stats)
 
-    # Benchmark: Parse all files
-    def parse_all():
+    # Benchmark: Sampled file parse (explicitly capped at 100 files)
+    sample_limit = min(100, len(python_files))
+    sample_errors: list[tuple[str, str]] = []
+
+    def parse_sample() -> list:
         modules = []
-        for f in python_files[:100]:  # Limit for benchmark
+        sample_errors.clear()
+        project_parser.errors.clear()
+        for f in python_files[:sample_limit]:
             try:
-                modules.append(project_parser.parse_source(f))
-            except Exception:
-                pass
+                mod = project_parser.parse_source(f)
+                if project_parser.errors:
+                    continue
+                modules.append(mod)
+            except Exception as exc:
+                sample_errors.append((str(f), str(exc)))
+                logger.error("sample_parse_failed", file=str(f), error=str(exc))
+        for err in project_parser.errors:
+            sample_errors.append((str(err.get("file", "")), str(err.get("error", err))))
         return modules
 
-    modules, stats = benchmark("Parse 100 files", parse_all, iterations=3)
+    modules, stats = benchmark(
+        f"Sample parse ({sample_limit} of {len(python_files)} files)",
+        parse_sample,
+        iterations=3,
+    )
     print_stats(stats)
-    files_per_sec = len(modules) / (stats["mean_ms"] / 1000)
-    print(f"    Files/sec: {files_per_sec:.1f}")
+    if sample_errors:
+        print(f"    STATUS: INCOMPLETE ({len(sample_errors)} failed file(s))")
+        for path_str, err_msg in sample_errors[:5]:
+            print(f"      - {path_str}: {err_msg}")
+    else:
+        files_per_sec = len(modules) / (stats["mean_ms"] / 1000)
+        print(f"    Files/sec (sampled {sample_limit}/{len(python_files)}): {files_per_sec:.1f}")
 
     # Benchmark: Hash calculation
     if modules:
@@ -194,6 +214,10 @@ async def run_benchmarks(codebase_path: Path) -> None:
         print(f"    Skipped (not connected): {e}")
 
     print("\n=== Benchmark Complete ===\n")
+    if sample_errors:
+        raise RuntimeError(
+            f"Sample benchmark incomplete: {len(sample_errors)} file(s) failed to parse"
+        )
 
 
 def main() -> None:
@@ -219,6 +243,9 @@ def main() -> None:
         asyncio.run(run_benchmarks(args.path))
     except KeyboardInterrupt:
         print("\nCancelled by user")
+        sys.exit(1)
+    except Exception as exc:
+        print(f"\nBenchmark failed: {exc}", file=sys.stderr)
         sys.exit(1)
 
 
