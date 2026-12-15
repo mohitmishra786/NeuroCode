@@ -182,3 +182,60 @@ full indexing, including links from unchanged importers).
 - Responses send `Cache-Control: no-store`. Comparison payloads never include
   raw source text, and errors/logs never leak absolute filesystem paths, raw
   Git stderr, or file contents.
+
+## 8. Hand-Verified Before/After Example
+
+In the deterministic test fixture (`backend/tests/git_fixture.py`):
+
+- **Base `B`** (`main` before `M1`):
+  - `tests/test_flow.py::test_legacy_flow` —`CALLS`→ `app/legacy_client.py::call_legacy` —`CALLS`→ `core/legacy.py::legacy_helper`
+  - `app/repository.py::fetch` —`CALLS`→ `core/legacy.py::target_a` (via `target_a as selected_target`)
+  - `core/models.py::CustomHandler` —`INHERITS`→ `core/models.py::BaseHandler`
+  - `app/movable.py` defines `keep_me` and `evolve_me`
+- **Feature `F2`** (`feature/change-impact`):
+  - `core/legacy.py::legacy_helper` is **removed**, `new_helper` is **added**, `core/legacy.py::ping` is **renamed** to `heartbeat` (while `app/repository.py::ping` stays untouched)
+  - `app/repository.py` redirects `target_a` → `target_b`
+  - `core/models.py::CustomHandler` changes base to `AltHandler`
+  - `app/movable.py` moves to `app/relocated.py` (`keep_me` is `moved`, `evolve_me` is `modified` with `path_changed: true`; `app/consumer.py::consume -> keep_me` stays normalized with zero spurious edge diff)
+  - `core/dup_one.py` / `core/dup_two.py` replaced by `core/dup_alpha.py` / `core/dup_beta.py` stay `removed` + `added` (`rename_ambiguous_count > 0`)
+- **Side-labeled impact:**
+  - `core/legacy.py::legacy_helper` (`side: "base"`): incoming dependents are `app/legacy_client.py::call_legacy` (depth 1) and `tests/test_flow.py::test_legacy_flow` (depth 2, `affected_tests`)
+  - `core/legacy.py::target_b` (`side: "target"`): incoming dependents include `app/repository.py::fetch` (depth 1), `app/service.py::run` (depth 2), `app/controller.py::handle` (depth 3), and `tests/test_flow.py::test_handle_flow` (depth 4)
+
+## 9. Rename Uncertainty, Unsupported Cases, and Cleanup
+
+- **Rename uncertainty:** Conservative one-to-one matching refuses to guess when
+  multiple unmatched modules or symbols share identical structural/rename
+  fingerprints (e.g., duplicate `dup_worker` definitions across two modules).
+  Those remain `removed` + `added` and increment `rename_ambiguous_count`.
+- **Unsupported cases:**
+  - Remote-tracking refs (`refs/remotes/...`), network `git fetch`, and Git range
+    selectors (`a..b`, `HEAD:path`, option-prefixed strings)
+  - Symlinks and Git submodules/gitlinks (skipped and counted)
+  - Non-UTF-8 Python source files (`422 unsupported`)
+  - Criss-cross histories with multiple merge bases (`422 ambiguous_merge_base`)
+  - Unrelated histories with no common ancestor (`422 no_merge_base`)
+  - Non-Git directories (`422 not_git_repository`)
+  - Non-Python languages and dynamic runtime dispatch
+- **Cleanup behavior:** Every snapshot materialization runs inside a
+  `tempfile.TemporaryDirectory(prefix="neurocode-git-snap-")` outside watched
+  roots and deletes the directory in `finally` on success, error, timeout, and
+  task cancellation. In-memory comparison entries are bounded to 16 entries and
+  evict automatically after 600s.
+
+## 10. Reproducible Local Demo
+
+Run the self-contained Chromium end-to-end Git comparison walkthrough (boots
+disposable Neo4j, FastAPI, Vite, and a temporary multi-branch Git repo):
+
+```bash
+cd frontend
+node e2e/git-comparison.mjs
+```
+
+Or run the full backend Git comparison unit/API tests:
+
+```bash
+cd backend
+.venv/bin/python -m pytest tests/test_git_comparison_contract.py tests/test_git_snapshot.py tests/test_git_compare.py tests/test_git_api.py -v -rs
+```

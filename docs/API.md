@@ -236,7 +236,10 @@ both that root and `API_ALLOWED_PARSE_PATHS`.
 
 The response is not stored in a persistent browser cache
 (`Cache-Control: no-store`). The body never includes an absolute path.
-Source text is not sent to an external service.
+Source text is not sent to an external service. Every read captures the owning
+project and revision before reading symbol metadata, reads the file bytes once,
+and revalidates the revision after the file read (retrying up to 5 times on
+concurrent commits, or returning `409 revision_conflict`).
 
 **Query parameters:**
 
@@ -511,6 +514,95 @@ Returns `found: false` and empty `path`/`nodes` when unreachable within `max_dep
 
 ### GET /graph/affected-tests/{node_id:path}
 Reachable tests identified by Python naming heuristics (`detection_method: "naming_heuristic"`), supporting `max_depth` (default `3`, cap `10`), `relationships`, `project`, `limit`, and `offset`.
+
+---
+
+## Git Comparison
+
+See [GIT_COMPARISON.md](GIT_COMPARISON.md) for snapshot isolation, structural
+fingerprinting, conservative rename matching, side-labeled impact, and resource
+limits. All three routes set `Cache-Control: no-store`, never modify Git or the
+live Neo4j database, and never expose absolute paths, raw Git stderr, or raw
+source text in errors or logs.
+
+### GET /graph/git/refs
+List local branches and `HEAD` state for an indexed project.
+
+**Query Parameters:**
+- `project` (string, required): indexed project key
+
+**Response (`GitRefsResponse`):**
+- `project`, `is_git_repo`, `live_revision`, `head_commit_sha`,
+  `current_branch`, `detached_head`, `branches[]` (`name`, `commit_sha`,
+  `is_current`)
+
+### POST /graph/git/compare
+Compare two snapshots (`commits`, `branches`, `merge_base`, `working_tree`) for
+an indexed project, or paginate a bound `comparison_id`.
+
+**Request Body (`GitCompareRequest`):**
+```json
+{
+  "project": "cmp",
+  "mode": "merge_base",
+  "base": "main",
+  "target": "feature/change-impact",
+  "max_depth": 3,
+  "relationships": "CALLS,IMPORTS,INHERITS",
+  "limit": 100,
+  "offset": 0
+}
+```
+Pass `"comparison_id": "<id>"` with `"limit"` and `"offset"` to paginate an
+existing comparison snapshot without drifting when a branch advances.
+
+**Response (`GitCompareResponse`):**
+Includes `comparison_id`, `expires_in_seconds`, `project`, `mode`,
+`live_revision`, `base` & `target` (`EndpointSnapshotInfo`), `summary`
+(`ComparisonSummary` with exact totals independent of pagination),
+`symbol_changes`, `relationship_changes`, `unresolved_changes`,
+`impact_results` (each item labeled `side: "base" | "target"`), `limits`,
+`disclaimer`, `limitations`, `parent_change_policy`, pagination flags, and
+`truncated`.
+
+### POST /graph/git/source
+Read a bounded source excerpt bound to one side of an active `comparison_id`.
+
+**Request Body (`GitSourceRequest`):**
+```json
+{
+  "comparison_id": "<id>",
+  "project": "cmp",
+  "node_id": "cmp::core/legacy.py::legacy_helper",
+  "side": "base",
+  "context_lines": 3
+}
+```
+
+**Response (`GitSourceExcerptResponse`):**
+`comparison_id`, `project`, `side`, `snapshot_id`, `node_id`, `relative_path`,
+`language`, `content_hash`, `definition`, `excerpt`, `text`,
+`selection_start`, `selection_end`.
+
+**Git Comparison Error Codes:**
+
+| Status | `error.code` | When |
+|---|---|---|
+| 400 | `wrong_project` | `comparison_id` or `node_id` belongs to a different project |
+| 403 | `outside_root` | Project root or working-tree file leaves allowed roots |
+| 404 | `project_not_found` | Project is not indexed |
+| 404 | `ref_not_found` | Requested branch or commit ref does not exist |
+| 404 | `not_found` | Symbol is not bound to the selected comparison side |
+| 404 | `object_missing` | Historical Git object is no longer present in the repo |
+| 409 | `working_tree_changed` | Working tree drifted during read or since comparison (`retryable: true`) |
+| 409 | `comparison_expired` | Comparison snapshot expired or was evicted (`retryable: true`) |
+| 413 | `snapshot_too_large` | File count, single-file bytes, or total bytes exceed limits |
+| 422 | `not_git_repository` | Project root is not inside a Git working tree |
+| 422 | `invalid_selector` | Unsupported or unsafe Git selector |
+| 422 | `no_merge_base` | Unrelated histories have no common ancestor |
+| 422 | `ambiguous_merge_base` | Multiple criss-cross merge bases exist |
+| 422 | `incomplete_snapshot` | Unreadable or unparseable file in snapshot |
+| 504 | `comparison_timeout` | Snapshot extraction exceeded timeout bound |
 
 ### DELETE /graph/clear
 Clear all data from the graph.

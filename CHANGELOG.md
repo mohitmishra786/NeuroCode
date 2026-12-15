@@ -10,6 +10,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Phase 7 — Git Comparison & Side-Labeled Impact:**
+  - Read-only Git and working-tree snapshot extraction (`backend/graph_db/git_snapshot.py`)
+    using argument arrays, NUL-delimited paths, batched blob reads, subtree
+    scoping, canonical exclusions, symlink/submodule skipping, bounded
+    working-tree drift retries, and strict file/byte/time/concurrency limits
+  - Canonical snapshot diffing (`backend/graph_db/git_compare.py`) using
+    `ProjectParser`, position- and comment-independent Tree-sitter structural
+    fingerprints, conservative 1-to-1 rename/move matching, normalized
+    `CALLS`/`IMPORTS`/`INHERITS` edge diffs, separate unresolved-reference
+    tracking, and Phase 5 reverse impact labeled with `side: "base" | "target"`
+  - Bound comparison session store and typed FastAPI endpoints
+    (`backend/graph_db/git_service.py`, `GET /graph/git/refs`,
+    `POST /graph/git/compare`, `POST /graph/git/source`) with `Cache-Control: no-store`,
+    pinned committed pagination, working-tree digest verification, and
+    bound historical/working-tree source excerpts
+  - Frontend comparison workspace (`GitComparePanel.tsx`, `gitCompareStore.ts`,
+    `SourcePanel.tsx` side switcher, `App.tsx`, `ImpactPanel.tsx`,
+    `useWebSocket.ts`) with request cancellation, pinned committed diffs,
+    working-tree invalidation, accessible badges/keyboard support, and
+    preserved explorer viewport/selection/expansion
+  - Deterministic Git fixture, contract/snapshot/diff/API tests, Vitest
+    store/component tests, Chromium E2E walkthrough (`frontend/e2e/git-comparison.mjs`),
+    and documentation in `docs/GIT_COMPARISON.md` and `docs/API.md`
 - **Source viewer:** a dialog opened from the node details, search results,
   and impact rows. It shows the project-relative file, line numbers, and
   the symbol's byte range, and it leaves the graph, search, and impact
@@ -46,6 +69,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Source excerpts no longer mix revisions:** `source_service.read_source`
+  now captures the owning project and revision inside `graph_read()` before
+  reading node or module metadata, reads the file bytes once, and revalidates
+  the project revision after the file read (including on `SourceError` paths),
+  retrying up to 5 times on concurrent commits or returning `409 revision_conflict`.
+  Explicit `expected_revision` mismatches always return `409`, and split UTF-8
+  slice errors on torn reads are caught and discarded cleanly.
 - **Deep ownership no longer looks like a module with no callees:** module
   and class expansion follows at most six containment hops. If a further
   owned symbol remains, impact results set `truncated` and the panel says

@@ -933,9 +933,99 @@ Blocked / Deferred (with justification).
     exit 0. At `2e854c8` the branch was **45** commits ahead of
     `origin/main`. `docs/PHASE_5_PROMPT.md` and `docs/PHASE_6_PROMPT.md`
     stay untracked.
-- **Phase 7:** Not started. The repository does not contain a Phase 7
-  specification.
-- **Next milestone:** None defined in this repository. Phase 6 source
-  navigation is verified on the checks above.
+- **Phase 6 Source Race Remediation:** Verified (`1fc4c41`).
+  - **Reproduced before the fix:** `test_concurrent_reindex_does_not_mix_revisions_in_source_excerpt`
+    failed against `0c7513c` because `source_service.read_source` read
+    `p::spans.py::f` (`[0, 21)`) before reading the owning project revision;
+    interleaving a full reindex to `b"# inserted\ndef f():\n    return 2\n"`
+    produced HTTP 200 carrying `revision: 2` and the new hash, paired with the
+    stale `[0, 21)` span and text `"# inserted\ndef f():\n "`.
+  - **Fix:** `source_service.read_source` now captures the owning project and
+    revision inside `graph_read()` before reading node/module metadata, reads
+    the file bytes once per attempt, catches torn UTF-8 slice errors cleanly,
+    and revalidates the project revision after reading the file (including on
+    `SourceError` paths), retrying up to 5 times or returning `409 revision_conflict`
+    (`retryable: true`). Explicit `expected_revision` mismatches always return
+    `409`.
+  - **Checks:** `tests/test_source_api.py` (**18 passed**, including 5 new
+    tests covering mixed revisions, pinned `expected_revision=1` conflicts,
+    concurrent removal, multibyte UTF-8 prefix shifts, bounded retry exhaustion,
+    and stale disk bytes caught by concurrent reindex) + `test_source_ranges.py`
+    (**3**) + `test_impact_unit.py` (**5**) + `test_impact_integration.py`
+    (**9**) = **35 passed** in 24.48s on disposable Neo4j 5.26.
+
+---
+
+## Phase 7 — Git Comparison & Side-Labeled Impact
+
+- **Priority:** P1
+- **Status:** Verified
+- **Implementation summary:**
+  - **Contract & deterministic fixture (`975785c`):** Added
+    `docs/GIT_COMPARISON.md`, `backend/tests/git_fixture.py`, and
+    `backend/tests/test_git_comparison_contract.py` covering Base B, Main M1,
+    Feature F1/F2, dirty checkout (staged vs disk override, deleted tracked,
+    untracked, `.gitignore`d), slashed branches, detached HEAD, missing refs,
+    unrelated histories, non-Git dirs, and subdirectory isolation.
+  - **Isolated snapshot extraction (`f66af56`):** Added
+    `backend/graph_db/git_snapshot.py` (`read_two_snapshots`,
+    `list_project_git_refs`, `read_committed_blob_sync`,
+    `verify_working_tree_digest_sync`) using read-only Git plumbing (`rev-parse`,
+    `merge-base --all`, `ls-tree -r -z`, `cat-file --batch`), argument arrays,
+    disabled optional locks/network/hooks, subtree scoping, canonical exclusions,
+    symlink/submodule skipping, double-read working-tree drift verification
+    (3 bounded retries), and file/byte/time/concurrency bounds.
+  - **Canonical diffing & side-labeled impact (`16972fc`):** Added
+    `backend/graph_db/git_compare.py` running `ProjectParser` in isolated temp
+    dirs outside watched roots, position-/comment-independent Tree-sitter
+    structural fingerprints (documenting that container fingerprints include
+    child edits), conservative 1-to-1 move/rename matching, normalized
+    `CALLS`/`IMPORTS`/`INHERITS` diffs, separate unresolved reference tracking,
+    and Phase 5 `ImpactAnalysisService` over an in-memory `_SnapshotGraphClient`
+    labeling every path `side: "base" | "target"`.
+  - **Bound FastAPI contract (`b3c325d`):** Added
+    `backend/graph_db/git_service.py` and routes `GET /graph/git/refs`,
+    `POST /graph/git/compare`, and `POST /graph/git/source` in
+    `backend/api/routes/graph.py` with `Cache-Control: no-store`, bounded
+    expiring comparison sessions (16 entries / 600s TTL), branch-movement-immune
+    pagination, working-tree digest re-verification, and bound historical/disk
+    source excerpts.
+  - **Frontend comparison workspace (`896f335`):** Integrated
+    `GitComparePanel.tsx`, `gitCompareStore.ts`, `SourcePanel.tsx` side
+    switcher, `App.tsx`, `ImpactPanel.tsx`, `useWebSocket.ts`, `api.ts`, and
+    `graph.types.ts` with request cancellation, late-response dropping, pinned
+    committed comparisons, working-tree invalidation, accessible badges/keyboard
+    navigation, and preserved explorer viewport/selection/expansion.
+  - **End-to-end verification & docs:** Added `frontend/e2e/git-comparison.mjs`
+    to `npm run test:e2e`, updated `docs/API.md`, `docs/GIT_COMPARISON.md`,
+    `CHANGELOG.md`, and `docs/IMPLEMENTATION_PROGRESS.md`.
+- **Verification commands & results:**
+  - **Backend:** `(cd backend && .venv/bin/ruff check . && .venv/bin/mypy . && .venv/bin/python -m pytest -v -rs)` —
+    `ruff` exit 0, `mypy` exit 0 (**72 source files**), `pytest` exit 0
+    (**259 passed**, 0 failed, 0 skipped, 1 `StarletteDeprecationWarning` on
+    httpx, 81.99s; includes 20 new Phase 6/7 backend tests).
+  - **Frontend:** `(cd frontend && npm ci && npm run lint && npm run type-check && npm run test -- --run && npm run build)` —
+    all exit 0 (`npm ci`: 307 packages added, 308 audited, 0 vulnerabilities,
+    `fsevents@2.3.3` install-script blocked warning; `vitest`: **20 files, 184
+    passed**; `vite build`: 502 modules, 651ms).
+  - **Browser:** `(cd frontend && npm run test:e2e)` — exit 0 in 1m0s
+    (**51/51 checks**: `e2e/live-graph.mjs` **16/16**, `e2e/impact-analysis.mjs`
+    **17/17**, `e2e/git-comparison.mjs` **18/18**; existing `DEP0190` warning
+    from `live-graph.mjs`/`impact-analysis.mjs` `shell: true`).
+  - **Phase 4 live script:** `backend/.venv/bin/python scripts/verify_phase4_live.py` —
+    exit 0 in 17s (`PHASE 4 LIVE VERIFICATION: ALL CHECKS PASSED`).
+- **Remaining limitations / gaps:**
+  - Comparison snapshots are stored in-memory per API process (LRU 16, TTL 600s);
+    multi-worker deployments would require external or shared session storage.
+  - Conservative 1-to-1 rename matching leaves ambiguous duplicate definitions as
+    `removed` + `added`.
+  - Dynamic calls, MRO `self.method()` inheritance resolution, PEP 420 namespace
+    packages, non-Python languages, and Phase 8 large-repo benchmarking remain
+    out of scope.
+- **Commit SHAs:** `1fc4c41` (Phase 6 source race), `975785c` (Phase 7 contract
+  & fixture), `f66af56` (snapshot extraction), `16972fc` (canonical diff &
+  side impact), `b3c325d` (FastAPI endpoints), `896f335` (frontend UI), plus
+  E2E and docs commit.
+- **Next milestone:** Phase 8 benchmarking (not started; stopped after Phase 7).
 
 ---

@@ -13,7 +13,7 @@
         "test": "vitest",
         "test:ui": "vitest --ui",
         "test:coverage": "vitest --coverage",
-        "test:e2e": "node e2e/live-graph.mjs && node e2e/impact-analysis.mjs"
+        "test:e2e": "node e2e/live-graph.mjs && node e2e/impact-analysis.mjs && node e2e/git-comparison.mjs"
     },
     "dependencies": {
         "@types/dagre": "^0.7.54",
