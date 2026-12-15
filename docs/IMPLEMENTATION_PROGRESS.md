@@ -789,8 +789,25 @@ Blocked / Deferred (with justification).
   - **Checks:** `ruff` clean and `mypy` clean on the touched modules.
     `pytest tests/test_impact_unit.py tests/test_impact_integration.py -q`
     — **12 passed** against disposable Neo4j 5.26.
-- **Steps 2–4:** Pending.
-- **Next milestone:** Step 2 — reject stale frontend impact results during
-  the initial request.
+- **Step 2 — stale initial results:** Verified.
+  - **Reproduced before the fix:** four store tests failed. After
+    `handleProjectRevision('impact', 2)` or `syncProjectRevisions({impact: 2})`
+    during the first request, the store installed revision 1 with
+    `isStale === false` and highlighted callers. `syncProjectRevisions({other: 4})`
+    left `projectRevisions.impact` at 2. The mounted panel rendered `rev 1`
+    and did not request a second analysis.
+  - **Fix:** a response older than the revision learned for that project is
+    discarded and not highlighted. `syncProjectRevisions` replaces the known
+    project set (overlapping revisions stay monotonic; a returning project
+    takes the snapshot value). `handleProjectRevision` does not restore a
+    removed project. The panel refreshes once per node and learned revision,
+    then shows a manual refresh when that attempt is still behind.
+  - **Checks:** `eslint` clean on `impactStore.ts` and `ImpactPanel.tsx`.
+    Vitest `impactStore.test.ts`, `ImpactPanel.test.tsx`, and
+    `websocketRevisions.test.ts` — **23 passed**. `tsc -p tsconfig.app.json`
+    clean.
+- **Steps 3–4:** Pending.
+- **Next milestone:** Step 3 — display ownership and dependency evidence
+  without concatenating those edges into one forward path.
 
 ---

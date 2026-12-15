@@ -70,6 +70,29 @@ function computeItemPathSets(item: ImpactNodeItem | null): {
     return { focusedNodeIds: nodes, focusedEdgePairs: edges };
 }
 
+function projectOf(nodeId: string | null): string | null {
+    if (!nodeId) return null;
+    const separator = nodeId.indexOf('::');
+    if (separator <= 0) return null;
+    return nodeId.slice(0, separator);
+}
+
+function clearedPathFocus(): {
+    highlightedNodeIds: ReadonlySet<string>;
+    highlightedEdgePairs: ReadonlySet<string>;
+    activePathItemId: null;
+    focusedNodeIds: ReadonlySet<string>;
+    focusedEdgePairs: ReadonlySet<string>;
+} {
+    return {
+        highlightedNodeIds: new Set<string>(),
+        highlightedEdgePairs: new Set<string>(),
+        activePathItemId: null,
+        focusedNodeIds: new Set<string>(),
+        focusedEdgePairs: new Set<string>(),
+    };
+}
+
 function classifyError(error: unknown): ImpactErrorState {
     if (error instanceof ApiError) {
         if (error.status === 404) {
@@ -133,6 +156,10 @@ export interface ImpactState {
     readonly isStale: boolean;
     readonly staleRevision: number | null;
     readonly projectRevisions: Readonly<Record<string, number>>;
+    /** Projects omitted by the latest authoritative revision snapshot. */
+    readonly removedProjects: ReadonlySet<string>;
+    /** `${nodeId}@${revision}` already given one automatic refresh. */
+    readonly staleRefreshKey: string | null;
     readonly highlightedNodeIds: ReadonlySet<string>;
     readonly highlightedEdgePairs: ReadonlySet<string>;
     readonly activePathItemId: string | null;
@@ -148,6 +175,7 @@ export interface ImpactState {
     readonly selectPathItem: (item: ImpactNodeItem | null) => void;
     readonly navigateToPathNode: (nodeId: string, item?: ImpactNodeItem) => Promise<void>;
     readonly clearAnalysis: () => void;
+    readonly noteStaleRefresh: (key: string) => void;
 }
 
 export const useImpactStore = create<ImpactState>((set, get) => ({
@@ -160,6 +188,8 @@ export const useImpactStore = create<ImpactState>((set, get) => ({
     isStale: false,
     staleRevision: null,
     projectRevisions: {},
+    removedProjects: new Set<string>(),
+    staleRefreshKey: null,
     highlightedNodeIds: new Set<string>(),
     highlightedEdgePairs: new Set<string>(),
     activePathItemId: null,
@@ -192,23 +222,47 @@ export const useImpactStore = create<ImpactState>((set, get) => ({
             if (seq !== activeRequestSeq || controller.signal.aborted) {
                 return; // Discard stale response after filter/selection/clear change
             }
-            const highlights = computeHighlights(response);
-            set((state) => ({
-                result: response,
-                isLoading: false,
-                error: null,
-                isStale: false,
-                staleRevision: null,
-                projectRevisions: {
-                    ...state.projectRevisions,
-                    [response.project]: Math.max(
-                        state.projectRevisions[response.project] ?? 0,
-                        response.revision,
-                    ),
-                },
-                highlightedNodeIds: highlights.highlightedNodeIds,
-                highlightedEdgePairs: highlights.highlightedEdgePairs,
-            }));
+            set((state) => {
+                // A project dropped by an authoritative snapshot must not
+                // reappear because a request started before the removal.
+                if (state.removedProjects.has(response.project)) {
+                    return {
+                        isLoading: false,
+                        result: null,
+                        error: null,
+                        isStale: false,
+                        staleRevision: null,
+                        ...clearedPathFocus(),
+                    };
+                }
+                const known = state.projectRevisions[response.project];
+                // Learned a newer revision while this request was in flight.
+                // Keep the higher revision and leave the panel able to refresh.
+                if (known !== undefined && response.revision < known) {
+                    return {
+                        isLoading: false,
+                        result: null,
+                        error: null,
+                        isStale: true,
+                        staleRevision: known,
+                        ...clearedPathFocus(),
+                    };
+                }
+                const highlights = computeHighlights(response);
+                return {
+                    result: response,
+                    isLoading: false,
+                    error: null,
+                    isStale: false,
+                    staleRevision: null,
+                    projectRevisions: {
+                        ...state.projectRevisions,
+                        [response.project]: Math.max(known ?? 0, response.revision),
+                    },
+                    highlightedNodeIds: highlights.highlightedNodeIds,
+                    highlightedEdgePairs: highlights.highlightedEdgePairs,
+                };
+            });
         } catch (err) {
             if (
                 seq !== activeRequestSeq ||
@@ -270,6 +324,11 @@ export const useImpactStore = create<ImpactState>((set, get) => ({
 
     handleProjectRevision: (project: string, revision: number) => {
         set((state) => {
+            // Removal is an authoritative snapshot event. A later
+            // graph_updated must not put the project back.
+            if (state.removedProjects.has(project)) {
+                return {};
+            }
             const nextRevisions = {
                 ...state.projectRevisions,
                 [project]: Math.max(state.projectRevisions[project] ?? 0, revision),
@@ -308,26 +367,81 @@ export const useImpactStore = create<ImpactState>((set, get) => ({
 
     syncProjectRevisions: (revisions: Record<string, number>) => {
         set((state) => {
-            const nextRevisions = { ...state.projectRevisions, ...revisions };
+            // `connected` is the full project list. Keys missing from it
+            // were removed; keys present in both never move backwards.
+            // A project that returns later takes the snapshot value as a
+            // new baseline rather than the revision it had before removal.
+            const nextRevisions: Record<string, number> = {};
+            const nextRemoved = new Set(state.removedProjects);
+            for (const project of Object.keys(state.projectRevisions)) {
+                if (!(project in revisions)) {
+                    nextRemoved.add(project);
+                }
+            }
+            for (const [project, revision] of Object.entries(revisions)) {
+                const previous = state.projectRevisions[project];
+                nextRevisions[project] = previous === undefined ? revision : Math.max(previous, revision);
+                nextRemoved.delete(project);
+            }
+
+            const analyzedProject = projectOf(state.analyzedNodeId);
+            const resultRemoved =
+                state.result !== null &&
+                !(state.result.project in revisions) &&
+                (state.result.project in state.projectRevisions ||
+                    state.removedProjects.has(state.result.project));
+            const analyzedRemoved =
+                analyzedProject !== null &&
+                !(analyzedProject in revisions) &&
+                (analyzedProject in state.projectRevisions ||
+                    nextRemoved.has(analyzedProject));
+
+            if (resultRemoved || analyzedRemoved) {
+                cancelInFlightRequest();
+                return {
+                    projectRevisions: nextRevisions,
+                    removedProjects: nextRemoved,
+                    result: null,
+                    isLoading: false,
+                    isStale: false,
+                    staleRevision: null,
+                    ...clearedPathFocus(),
+                };
+            }
+
             if (state.result) {
                 const serverRev = revisions[state.result.project];
                 if (serverRev !== undefined && serverRev > state.result.revision) {
                     cancelInFlightRequest();
                     return {
                         projectRevisions: nextRevisions,
+                        removedProjects: nextRemoved,
                         result: null,
                         isLoading: false,
                         isStale: true,
-                        staleRevision: serverRev,
-                        highlightedNodeIds: new Set<string>(),
-                        highlightedEdgePairs: new Set<string>(),
-                        activePathItemId: null,
-                        focusedNodeIds: new Set<string>(),
-                        focusedEdgePairs: new Set<string>(),
+                        staleRevision: nextRevisions[state.result.project] ?? serverRev,
+                        ...clearedPathFocus(),
                     };
                 }
             }
-            return { projectRevisions: nextRevisions };
+
+            if (!state.result && analyzedProject && analyzedProject in revisions) {
+                const previous = state.projectRevisions[analyzedProject];
+                const stamped = nextRevisions[analyzedProject];
+                if (previous !== undefined && stamped > previous) {
+                    return {
+                        projectRevisions: nextRevisions,
+                        removedProjects: nextRemoved,
+                        isStale: true,
+                        staleRevision: stamped,
+                    };
+                }
+            }
+
+            return {
+                projectRevisions: nextRevisions,
+                removedProjects: nextRemoved,
+            };
         });
     },
 
@@ -366,7 +480,13 @@ export const useImpactStore = create<ImpactState>((set, get) => ({
             activePathItemId: null,
             focusedNodeIds: new Set<string>(),
             focusedEdgePairs: new Set<string>(),
+            staleRefreshKey: null,
         });
+    },
+
+    noteStaleRefresh: (key: string) => {
+        if (get().staleRefreshKey === key) return;
+        set({ staleRefreshKey: key });
     },
 }));
 

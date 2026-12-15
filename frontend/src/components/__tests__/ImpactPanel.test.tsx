@@ -168,6 +168,7 @@ describe('ImpactPanel', () => {
             maxDepth: 3,
             relationships: ['CALLS', 'IMPORTS', 'INHERITS'],
             projectRevisions: {},
+            removedProjects: new Set<string>(),
         });
         useTreeStore.setState({
             selectedNodeId: null,
@@ -290,5 +291,86 @@ describe('ImpactPanel', () => {
             screen.getByText(/No statically reachable dependents or dependencies found/i),
         ).toBeInTheDocument();
         expect(spy).toHaveBeenCalledTimes(2);
+    });
+
+    it('refreshes the mounted panel when the initial response is older than the learned revision', async () => {
+        const fnNode = makeNode();
+        useTreeStore.setState({
+            selectedNodeId: fnNode.id,
+            nodeCache: new Map([[fnNode.id, fnNode]]),
+        });
+        useImpactStore.setState({ projectRevisions: { impact: 1 } });
+
+        let resolveFirst!: (value: ImpactAnalysisResponse) => void;
+        const getImpactSpy = vi
+            .spyOn(api, 'getImpact')
+            .mockReturnValueOnce(
+                new Promise<ImpactAnalysisResponse>((resolve) => {
+                    resolveFirst = resolve;
+                }),
+            )
+            .mockResolvedValueOnce(makeImpactPayload({ revision: 2 }));
+
+        render(<ImpactPanel />);
+        fireEvent.click(screen.getByRole('button', { name: /Analyze impact/i }));
+        await waitFor(() => {
+            expect(getImpactSpy).toHaveBeenCalledTimes(1);
+        });
+
+        act(() => {
+            useImpactStore.getState().handleProjectRevision('impact', 2);
+        });
+        await act(async () => {
+            resolveFirst(makeImpactPayload({ revision: 1 }));
+        });
+
+        await waitFor(() => {
+            expect(screen.getByText('rev 2')).toBeInTheDocument();
+        });
+        expect(screen.queryByText('rev 1')).not.toBeInTheDocument();
+        expect(getImpactSpy).toHaveBeenCalledTimes(2);
+        expect(useImpactStore.getState().isLoading).toBe(false);
+        expect(useImpactStore.getState().isStale).toBe(false);
+    });
+
+    it('does not loop when the refresh response is still behind the known revision', async () => {
+        const fnNode = makeNode();
+        useTreeStore.setState({
+            selectedNodeId: fnNode.id,
+            nodeCache: new Map([[fnNode.id, fnNode]]),
+        });
+        useImpactStore.setState({ projectRevisions: { impact: 1 } });
+
+        let resolveFirst!: (value: ImpactAnalysisResponse) => void;
+        const getImpactSpy = vi
+            .spyOn(api, 'getImpact')
+            .mockReturnValueOnce(
+                new Promise<ImpactAnalysisResponse>((resolve) => {
+                    resolveFirst = resolve;
+                }),
+            )
+            .mockResolvedValueOnce(makeImpactPayload({ revision: 1 }));
+
+        render(<ImpactPanel />);
+        fireEvent.click(screen.getByRole('button', { name: /Analyze impact/i }));
+        await waitFor(() => {
+            expect(getImpactSpy).toHaveBeenCalledTimes(1);
+        });
+
+        act(() => {
+            useImpactStore.getState().handleProjectRevision('impact', 2);
+        });
+        await act(async () => {
+            resolveFirst(makeImpactPayload({ revision: 1 }));
+        });
+
+        await waitFor(() => {
+            expect(screen.getByRole('status')).toHaveTextContent(/still out of date/i);
+        });
+        expect(screen.queryByText('rev 1')).not.toBeInTheDocument();
+        expect(getImpactSpy).toHaveBeenCalledTimes(2);
+        expect(useImpactStore.getState().isLoading).toBe(false);
+        expect(useImpactStore.getState().isStale).toBe(true);
+        expect(useImpactStore.getState().projectRevisions.impact).toBe(2);
     });
 });

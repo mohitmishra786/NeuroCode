@@ -93,6 +93,7 @@ describe('impactStore', () => {
             maxDepth: 3,
             relationships: ['CALLS', 'IMPORTS', 'INHERITS'],
             projectRevisions: {},
+            removedProjects: new Set<string>(),
         });
         vi.restoreAllMocks();
     });
@@ -219,5 +220,192 @@ describe('impactStore', () => {
         useImpactStore.getState().clearAnalysis();
         expect(useImpactStore.getState().analyzedNodeId).toBeNull();
         expect(useImpactStore.getState().activePathItemId).toBeNull();
+    });
+
+    it('does not display a revision older than one learned during the initial request', async () => {
+        let resolveFirst!: (value: ImpactAnalysisResponse) => void;
+        vi.spyOn(api, 'getImpact').mockReturnValueOnce(
+            new Promise<ImpactAnalysisResponse>((resolve) => {
+                resolveFirst = resolve;
+            }),
+        );
+        useImpactStore.setState({ result: null, projectRevisions: { impact: 1 } });
+
+        const pending = useImpactStore.getState().analyzeImpact('impact::repository.py::fetch');
+        useImpactStore.getState().handleProjectRevision('impact', 2);
+        resolveFirst(makeResponse({ revision: 1 }));
+        await pending;
+
+        const state = useImpactStore.getState();
+        expect(state.result?.revision === 1 && state.isStale === false).toBe(false);
+        expect(state.isStale === false && state.highlightedNodeIds.size > 0).toBe(false);
+        expect(state.isLoading).toBe(false);
+        expect(state.projectRevisions.impact).toBe(2);
+    });
+
+    it('rejects a stale initial response after reconnect sync', async () => {
+        let resolveFirst!: (value: ImpactAnalysisResponse) => void;
+        vi.spyOn(api, 'getImpact').mockReturnValueOnce(
+            new Promise<ImpactAnalysisResponse>((resolve) => {
+                resolveFirst = resolve;
+            }),
+        );
+        useImpactStore.setState({ result: null, projectRevisions: { impact: 1 } });
+
+        const pending = useImpactStore.getState().analyzeImpact('impact::repository.py::fetch');
+        useImpactStore.getState().syncProjectRevisions({ impact: 2 });
+        resolveFirst(makeResponse({ revision: 1 }));
+        await pending;
+
+        const state = useImpactStore.getState();
+        expect(state.result?.revision === 1 && state.isStale === false).toBe(false);
+        expect(state.highlightedNodeIds.size).toBe(0);
+        expect(state.projectRevisions.impact).toBe(2);
+        expect(state.isLoading).toBe(false);
+    });
+
+    it('keeps the newest of two revision events and ignores an older response', async () => {
+        let resolveFirst!: (value: ImpactAnalysisResponse) => void;
+        vi.spyOn(api, 'getImpact').mockReturnValueOnce(
+            new Promise<ImpactAnalysisResponse>((resolve) => {
+                resolveFirst = resolve;
+            }),
+        );
+        useImpactStore.setState({ result: null, projectRevisions: { impact: 1 } });
+
+        const pending = useImpactStore.getState().analyzeImpact('impact::repository.py::fetch');
+        useImpactStore.getState().handleProjectRevision('impact', 2);
+        useImpactStore.getState().handleProjectRevision('impact', 4);
+        useImpactStore.getState().handleProjectRevision('impact', 3);
+        resolveFirst(makeResponse({ revision: 1 }));
+        await pending;
+
+        const state = useImpactStore.getState();
+        expect(state.projectRevisions.impact).toBe(4);
+        expect(state.result?.revision === 1 && state.isStale === false).toBe(false);
+        expect(state.highlightedNodeIds.size).toBe(0);
+        expect(state.isLoading).toBe(false);
+    });
+
+    it('keeps an unrelated project update from discarding the in-flight analysis', async () => {
+        let resolveFirst!: (value: ImpactAnalysisResponse) => void;
+        vi.spyOn(api, 'getImpact').mockReturnValueOnce(
+            new Promise<ImpactAnalysisResponse>((resolve) => {
+                resolveFirst = resolve;
+            }),
+        );
+        useImpactStore.setState({ result: null, projectRevisions: { impact: 1 } });
+
+        const pending = useImpactStore.getState().analyzeImpact('impact::repository.py::fetch');
+        useImpactStore.getState().handleProjectRevision('other', 9);
+        resolveFirst(makeResponse({ revision: 1 }));
+        await pending;
+
+        const state = useImpactStore.getState();
+        expect(state.result?.revision).toBe(1);
+        expect(state.isStale).toBe(false);
+        expect(state.highlightedNodeIds.has('impact::service.py::run')).toBe(true);
+        expect(state.projectRevisions.other).toBe(9);
+        expect(state.projectRevisions.impact).toBe(1);
+    });
+
+    it('does not let a late response replace the project switched to in flight', async () => {
+        let resolveImpact!: (value: ImpactAnalysisResponse) => void;
+        let resolveOther!: (value: ImpactAnalysisResponse) => void;
+        vi.spyOn(api, 'getImpact')
+            .mockReturnValueOnce(
+                new Promise<ImpactAnalysisResponse>((resolve) => {
+                    resolveImpact = resolve;
+                }),
+            )
+            .mockReturnValueOnce(
+                new Promise<ImpactAnalysisResponse>((resolve) => {
+                    resolveOther = resolve;
+                }),
+            );
+
+        const first = useImpactStore.getState().analyzeImpact('impact::repository.py::fetch');
+        const second = useImpactStore.getState().analyzeImpact('other::mod.py::fn');
+        resolveImpact(makeResponse({ revision: 1 }));
+        await first;
+        expect(useImpactStore.getState().analyzedNodeId).toBe('other::mod.py::fn');
+        expect(useImpactStore.getState().result?.project).not.toBe('impact');
+
+        resolveOther(
+            makeResponse({
+                revision: 3,
+                project: 'other',
+                node: {
+                    id: 'other::mod.py::fn',
+                    name: 'fn',
+                    type: 'function',
+                    qualified_name: 'mod.fn',
+                    file_path: 'mod.py',
+                    line_number: 1,
+                },
+                incoming: [],
+                outgoing: [],
+            }),
+        );
+        await second;
+        expect(useImpactStore.getState().result?.project).toBe('other');
+        expect(useImpactStore.getState().result?.revision).toBe(3);
+        expect(useImpactStore.getState().isLoading).toBe(false);
+    });
+
+    it('does not resurrect results cleared while the request is in flight', async () => {
+        let resolveFirst!: (value: ImpactAnalysisResponse) => void;
+        vi.spyOn(api, 'getImpact').mockReturnValueOnce(
+            new Promise<ImpactAnalysisResponse>((resolve) => {
+                resolveFirst = resolve;
+            }),
+        );
+        const pending = useImpactStore.getState().analyzeImpact('impact::repository.py::fetch');
+        useImpactStore.getState().clearAnalysis();
+        resolveFirst(makeResponse({ revision: 4 }));
+        await pending;
+
+        const state = useImpactStore.getState();
+        expect(state.result).toBeNull();
+        expect(state.analyzedNodeId).toBeNull();
+        expect(state.highlightedNodeIds.size).toBe(0);
+        expect(state.isLoading).toBe(false);
+        expect(state.isStale).toBe(false);
+    });
+
+    it('removes a project without treating that as an out-of-order revision', async () => {
+        vi.spyOn(api, 'getImpact').mockResolvedValue(makeResponse({ revision: 2 }));
+        useImpactStore.setState({ projectRevisions: { impact: 2, other: 4 } });
+        await useImpactStore.getState().analyzeImpact('impact::repository.py::fetch');
+        expect(useImpactStore.getState().result?.revision).toBe(2);
+
+        useImpactStore.getState().handleProjectRevision('impact', 1);
+        expect(useImpactStore.getState().projectRevisions.impact).toBe(2);
+        expect(useImpactStore.getState().result?.revision).toBe(2);
+
+        useImpactStore.getState().syncProjectRevisions({ other: 4 });
+        expect(useImpactStore.getState().projectRevisions.impact).toBeUndefined();
+        expect(useImpactStore.getState().projectRevisions.other).toBe(4);
+        expect(useImpactStore.getState().result).toBeNull();
+        expect(useImpactStore.getState().highlightedNodeIds.size).toBe(0);
+        expect(useImpactStore.getState().isLoading).toBe(false);
+
+        let resolveLate!: (value: ImpactAnalysisResponse) => void;
+        vi.spyOn(api, 'getImpact').mockReturnValueOnce(
+            new Promise<ImpactAnalysisResponse>((resolve) => {
+                resolveLate = resolve;
+            }),
+        );
+        const late = useImpactStore.getState().analyzeImpact('impact::repository.py::fetch');
+        useImpactStore.getState().syncProjectRevisions({ other: 4 });
+        resolveLate(makeResponse({ revision: 2 }));
+        await late;
+        expect(useImpactStore.getState().result).toBeNull();
+        expect(useImpactStore.getState().projectRevisions.impact).toBeUndefined();
+        expect(useImpactStore.getState().highlightedNodeIds.size).toBe(0);
+
+        useImpactStore.getState().syncProjectRevisions({ impact: 5, other: 4 });
+        expect(useImpactStore.getState().projectRevisions.impact).toBe(5);
+        expect(useImpactStore.getState().result).toBeNull();
     });
 });

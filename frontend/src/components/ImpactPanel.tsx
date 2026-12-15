@@ -230,18 +230,38 @@ export function ImpactPanel() {
     const selectPathItem = useImpactStore((state) => state.selectPathItem);
     const navigateToPathNode = useImpactStore((state) => state.navigateToPathNode);
     const clearAnalysis = useImpactStore((state) => state.clearAnalysis);
+    const staleRefreshKey = useImpactStore((state) => state.staleRefreshKey);
+    const noteStaleRefresh = useImpactStore((state) => state.noteStaleRefresh);
 
     const selectedNode = selectedNodeId ? getNode(selectedNodeId) : null;
     const canAnalyzeSelected = Boolean(
         selectedNode && ANALYZABLE_TYPES.has(selectedNode.type),
     );
 
-    // Re-analyze automatically when the active project commits a newer revision.
+    // One automatic refresh per analyzed node and learned revision. A refresh
+    // that is still behind that revision must not schedule another one.
+    const refreshKey =
+        analyzedNodeId !== null && staleRevision !== null
+            ? `${analyzedNodeId}@${staleRevision}`
+            : null;
+    const autoRefreshExhausted =
+        isStale && !isLoading && refreshKey !== null && staleRefreshKey === refreshKey;
+
     useEffect(() => {
-        if (isStale && analyzedNodeId && !isLoading) {
-            void analyzeImpact(analyzedNodeId);
-        }
-    }, [isStale, analyzedNodeId, isLoading, analyzeImpact]);
+        if (!isStale || !analyzedNodeId || isLoading || staleRevision === null) return;
+        const key = `${analyzedNodeId}@${staleRevision}`;
+        if (staleRefreshKey === key) return;
+        noteStaleRefresh(key);
+        void analyzeImpact(analyzedNodeId);
+    }, [
+        isStale,
+        analyzedNodeId,
+        isLoading,
+        staleRevision,
+        analyzeImpact,
+        staleRefreshKey,
+        noteStaleRefresh,
+    ]);
 
     const directCallers = result?.incoming.filter((item) => item.depth === 1) ?? [];
     const indirectCallers = result?.incoming.filter((item) => item.depth > 1) ?? [];
@@ -358,7 +378,24 @@ export function ImpactPanel() {
                 </div>
             )}
 
-            {isStale && staleRevision !== null && (
+            {autoRefreshExhausted && staleRevision !== null && (
+                <div className="impact-banner impact-banner-info" role="status">
+                    <p>
+                        Graph updated to revision {staleRevision}; analysis is still out of date.
+                    </p>
+                    {analyzedNodeId && (
+                        <button
+                            type="button"
+                            className="impact-btn impact-btn-secondary"
+                            onClick={() => void analyzeImpact(analyzedNodeId)}
+                        >
+                            Refresh analysis
+                        </button>
+                    )}
+                </div>
+            )}
+
+            {isStale && staleRevision !== null && !autoRefreshExhausted && (
                 <div className="impact-banner impact-banner-info" role="status">
                     Graph updated to revision {staleRevision}; refreshing analysis…
                 </div>
