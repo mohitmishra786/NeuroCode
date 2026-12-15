@@ -39,10 +39,6 @@ const edgeTypes: EdgeTypes = {
     typed: TypedEdge,
 };
 
-// Dagre layout configuration
-const dagreGraph = new dagre.graphlib.Graph();
-dagreGraph.setDefaultEdgeLabel(() => ({}));
-
 const NODE_WIDTH = 120;
 const NODE_HEIGHT = 100;
 
@@ -53,6 +49,8 @@ interface LayoutedElements {
 
 function getLayoutedElements(nodes: Node[], edges: Edge[], direction = 'TB'): LayoutedElements {
     const isHorizontal = direction === 'LR';
+    const dagreGraph = new dagre.graphlib.Graph();
+    dagreGraph.setDefaultEdgeLabel(() => ({}));
     dagreGraph.setGraph({
         rankdir: direction,
         nodesep: 80,

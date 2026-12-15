@@ -184,11 +184,40 @@ function buildTempRepo() {
     GIT_COMMITTER_DATE: '2026-01-01T00:00:03+00:00',
   });
 
+  git(WORK, ['checkout', '--orphan', 'scale-check']);
+  git(WORK, ['rm', '-rf', '.']);
+  const scaleCallers = Array.from({ length: 125 }, (_, j) => {
+    const idx = String(j).padStart(3, '0');
+    return `def scale_test_${idx}():\n    return scale_core()\n`;
+  }).join('');
+  writeRepoFiles(WORK, {
+    'test_scale.py': `def scale_core():\n    return 1\n${scaleCallers}`,
+    'unres_case.py': 'def dead_ref_holder():\n    return missing_unknown_sym()\n',
+  });
+  git(WORK, ['add', '-A']);
+  git(WORK, ['commit', '-m', 'Scale & Unresolved Base'], {
+    GIT_AUTHOR_DATE: '2026-01-01T00:00:04+00:00',
+    GIT_COMMITTER_DATE: '2026-01-01T00:00:04+00:00',
+  });
+  const scaleBaseSha = git(WORK, ['rev-parse', 'HEAD']);
+
+  writeRepoFiles(WORK, {
+    'test_scale.py': `def scale_core():\n    return 2\n${scaleCallers}`,
+    'unres_case.py': 'def dead_ref_holder():\n    return 0\n',
+  });
+  git(WORK, ['add', '-A']);
+  git(WORK, ['commit', '-m', 'Scale & Unresolved Target'], {
+    GIT_AUTHOR_DATE: '2026-01-01T00:00:05+00:00',
+    GIT_COMMITTER_DATE: '2026-01-01T00:00:05+00:00',
+  });
+  const scaleTargetSha = git(WORK, ['rev-parse', 'HEAD']);
+
   git(WORK, ['checkout', 'feature/change-impact']);
+  return { scaleBaseSha, scaleTargetSha };
 }
 
 async function main() {
-  buildTempRepo();
+  const { scaleBaseSha, scaleTargetSha } = buildTempRepo();
   const projectKey = 'e2e-git';
   const scoped = (rel) => `${projectKey}::${rel}`;
 
@@ -400,8 +429,46 @@ async function main() {
   check('Git index staged content preserved', stagedAfter.includes('item_id + 10'));
   check('Git HEAD and refs unchanged', git(WORK, ['rev-parse', 'HEAD']) === headBefore && git(WORK, ['show-ref']) === refsBefore);
 
-  // Close SourcePanel overlay, then close Git Comparison and verify explorer state + no historical deleted node injected.
+  // Close SourcePanel overlay, then verify high-degree (>100) impact counts, >100 source navigation,
+  // and removed-unresolved classification via commits mode in Chromium.
   await page.locator('.source-panel').getByRole('button', { name: 'Close' }).click();
+  await page.selectOption('#git-mode-select', 'commits');
+  await page.fill('#git-base-input', scaleBaseSha);
+  await page.fill('#git-target-input', scaleTargetSha);
+  await page.getByTestId('git-compare-panel').getByRole('button', { name: 'Compare', exact: true }).click();
+  await page.waitForFunction(
+    () => {
+      const panel = document.querySelector('[data-testid="git-compare-panel"]');
+      return panel?.textContent?.includes('Mode: commits') && panel?.textContent?.includes('125 / 125');
+    },
+    null,
+    { timeout: 20000 },
+  );
+
+  const scaleText = await page.locator('[data-testid="git-compare-panel"]').innerText();
+  const unresolvedText = await page
+    .locator('[data-testid="git-compare-panel"] [aria-label="Unresolved reference changes"]')
+    .innerText();
+  check('high-degree Git UI displays full 125 impact and test totals', scaleText.includes('125 / 125'));
+  check('high-degree Git UI displays Incoming dependents (1–100 of 125)', scaleText.includes('1–100 of 125'));
+  check('removed unresolved reference is labeled Removed unresolved', unresolvedText.includes('Removed unresolved') && unresolvedText.includes('missing_unknown_sym'));
+  check('deleted unresolved reference is never labeled Newly resolved', !unresolvedText.includes('Newly resolved'));
+
+  // Page to evidence items 101-125 and open source for caller beyond position 100.
+  await page.getByTestId('git-compare-panel').getByRole('button', { name: 'Next impact evidence' }).click();
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="git-compare-panel"]')?.textContent?.includes('scale_test_124'),
+    null,
+    { timeout: 15000 },
+  );
+  const caller124Link = page.locator('[data-testid="git-compare-panel"] button', { hasText: 'scale_test_124' }).first();
+  await caller124Link.click();
+  await page.waitForSelector('.source-panel .source-code', { timeout: 10000 });
+  const caller124Src = await page.locator('.source-panel .source-code').innerText();
+  check('source navigation works beyond caller 100 (scale_test_124)', caller124Src.includes('def scale_test_124'));
+  await page.locator('.source-panel').getByRole('button', { name: 'Close' }).click();
+
+  // Close Git Comparison and verify explorer state + no historical deleted node injected.
   await page.getByRole('button', { name: 'Close Git comparison' }).click();
   await page.waitForSelector(`.react-flow__node[data-id="${scoped('app/service.py')}"]`, { timeout: 5000 });
   const viewportAfter = await settledViewport();
