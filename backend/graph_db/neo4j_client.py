@@ -29,6 +29,9 @@ from parser.models import (
 from utils.config import get_settings
 from utils.logger import LoggerMixin
 
+_BULK_BATCH_SIZE = 1000
+_RESOLVE_BATCH_SIZE = 2000
+
 _allowed_relationship_types = {
     "CONTAINS", "IMPORTS", "CALLS", "INSTANTIATES", "INHERITS",
     "DECORATES", "DEFINES", "USES", "RETURNS", "RAISES"
@@ -126,6 +129,9 @@ class Neo4jClient(LoggerMixin):
         self._driver: AsyncDriver | None = None
         self._transaction: ContextVar[AsyncTransaction | None] = ContextVar(
             "graph_transaction", default=None
+        )
+        self._tx_node_labels: ContextVar[dict[str, str] | None] = ContextVar(
+            "graph_tx_node_labels", default=None
         )
         self._settings = get_settings().neo4j
         self._closed = False
@@ -260,10 +266,12 @@ class Neo4jClient(LoggerMixin):
         async with self.session() as session:
             async with await session.begin_transaction(timeout=self._settings.query_timeout) as tx:
                 token = self._transaction.set(tx)
+                label_token = self._tx_node_labels.set({})
                 try:
                     yield
                     await tx.commit()
                 finally:
+                    self._tx_node_labels.reset(label_token)
                     self._transaction.reset(token)
 
     @asynccontextmanager
@@ -541,17 +549,24 @@ class Neo4jClient(LoggerMixin):
 
     async def clear_database(self) -> None:
         """
-        Clear all nodes and relationships from the database.
+        Clear all nodes and relationships from the database in bounded batches.
 
         WARNING: This is destructive and cannot be undone.
         """
         self.log.warning("clearing_database")
-        await self.execute_write("MATCH (n) DETACH DELETE n")
+        while True:
+            rows = await self.execute_query(
+                "MATCH (n) WITH n LIMIT 5000 DETACH DELETE n RETURN count(n) AS deleted"
+            )
+            if not rows or int(rows[0]["deleted"]) == 0:
+                break
         self.log.info("database_cleared")
 
     # Node operations
 
-    async def create_project(self, project: ProjectInfo) -> str:
+    async def create_project(
+        self, project: ProjectInfo, *, initial_revision: int = 1
+    ) -> str:
         """
         Create (or refresh) a Project node.
 
@@ -561,13 +576,14 @@ class Neo4jClient(LoggerMixin):
 
         Args:
             project: ProjectInfo describing the indexed repository
+            initial_revision: Initial revision applied only on node creation
 
         Returns:
             Node ID
         """
         query = """
         MERGE (proj:Project {id: $id})
-        ON CREATE SET proj.revision = 1
+        ON CREATE SET proj.revision = $initial_revision
         SET proj.name = $name,
             proj.root_path = $root_path,
             proj.remote_url = $remote_url,
@@ -581,9 +597,113 @@ class Neo4jClient(LoggerMixin):
             "root_path": str(project.root_path),
             "remote_url": project.remote_url,
             "index_version": project.index_version,
+            "initial_revision": initial_revision,
         }
         result = await self.execute_query(query, params)
+        self._record_tx_label(project.id, "Project")
         return result[0]["id"] if result else project.id
+
+    async def set_project_revision(self, project_key: str, revision: int) -> int:
+        """Set and return the project's committed graph revision."""
+        query = """
+        MATCH (proj:Project {id: $project_key})
+        SET proj.revision = $revision
+        RETURN proj.revision as revision
+        """
+        results = await self.execute_query(
+            query, {"project_key": project_key, "revision": revision}
+        )
+        return int(results[0]["revision"]) if results else revision
+
+    async def has_missing_source_ranges(self, project_key: str) -> bool:
+        """Check whether any stored node in a project lacks source byte ranges."""
+        prefix = f"{project_key}::"
+        query = """
+        CALL {
+            WITH $prefix AS prefix
+            MATCH (n:Module) WHERE n.id STARTS WITH prefix AND n.start_byte IS NULL
+            RETURN n.id AS id LIMIT 1
+            UNION ALL
+            WITH $prefix AS prefix
+            MATCH (n:Class) WHERE n.id STARTS WITH prefix AND n.start_byte IS NULL
+            RETURN n.id AS id LIMIT 1
+            UNION ALL
+            WITH $prefix AS prefix
+            MATCH (n:Function) WHERE n.id STARTS WITH prefix AND n.start_byte IS NULL
+            RETURN n.id AS id LIMIT 1
+            UNION ALL
+            WITH $prefix AS prefix
+            MATCH (n:Variable) WHERE n.id STARTS WITH prefix AND n.start_byte IS NULL
+            RETURN n.id AS id LIMIT 1
+        }
+        RETURN id LIMIT 1
+        """
+        rows = await self.execute_query(query, {"prefix": prefix})
+        return bool(rows)
+
+    async def delete_project_data(self, project_key: str) -> None:
+        """Remove all nodes owned by a project in bounded batches (rollback helper)."""
+        prefix = f"{project_key}::"
+        for label in ("Variable", "Function", "Class", "Module", "Package"):
+            while True:
+                rows = await self.execute_query(
+                    f"MATCH (n:{label}) WHERE n.id STARTS WITH $prefix "
+                    "WITH n LIMIT 2000 DETACH DELETE n RETURN count(*) AS deleted",
+                    {"prefix": prefix},
+                )
+                if not rows or int(rows[0]["deleted"]) == 0:
+                    break
+        await self.execute_query(
+            "MATCH (proj:Project {id: $project_key}) DETACH DELETE proj",
+            {"project_key": project_key},
+        )
+
+    def _record_tx_label(self, node_id: str, label: str) -> None:
+        tx_labels = self._tx_node_labels.get()
+        if tx_labels is not None:
+            tx_labels[node_id] = label
+
+    async def _resolve_node_labels(
+        self, ids: set[str], known: dict[str, str]
+    ) -> dict[str, str]:
+        """Resolve exact Neo4j labels for endpoint IDs via unique index seeks."""
+        resolved = dict(known)
+        missing = sorted(i for i in ids if i not in resolved)
+        if not missing:
+            return resolved
+        tx_labels = self._tx_node_labels.get()
+        query = """
+        CALL {
+            WITH $ids AS ids
+            MATCH (n:Module) WHERE n.id IN ids RETURN n.id AS id, 'Module' AS label
+            UNION ALL
+            WITH $ids AS ids
+            MATCH (n:Function) WHERE n.id IN ids RETURN n.id AS id, 'Function' AS label
+            UNION ALL
+            WITH $ids AS ids
+            MATCH (n:Class) WHERE n.id IN ids RETURN n.id AS id, 'Class' AS label
+            UNION ALL
+            WITH $ids AS ids
+            MATCH (n:Variable) WHERE n.id IN ids RETURN n.id AS id, 'Variable' AS label
+            UNION ALL
+            WITH $ids AS ids
+            MATCH (n:Package) WHERE n.id IN ids RETURN n.id AS id, 'Package' AS label
+            UNION ALL
+            WITH $ids AS ids
+            MATCH (n:Project) WHERE n.id IN ids RETURN n.id AS id, 'Project' AS label
+        }
+        RETURN id, label
+        """
+        for i in range(0, len(missing), _RESOLVE_BATCH_SIZE):
+            chunk = missing[i : i + _RESOLVE_BATCH_SIZE]
+            rows = await self.execute_query(query, {"ids": chunk})
+            for row in rows:
+                nid = row["id"]
+                lbl = row["label"]
+                resolved[nid] = lbl
+                if tx_labels is not None:
+                    tx_labels[nid] = lbl
+        return resolved
 
     async def link_project_roots(
         self, project_key: str, root_package_ids: list[str]
@@ -951,6 +1071,46 @@ class Neo4jClient(LoggerMixin):
         )
         return results[0]["deleted"] if results else 0
 
+    async def bulk_delete_edges(
+        self, edges: list[tuple[str, str, str]]
+    ) -> int:
+        """Delete multiple relationships using label-indexed UNWIND batches."""
+        if not edges:
+            return 0
+        endpoint_ids: set[str] = set()
+        for src_id, tgt_id, _ in edges:
+            endpoint_ids.add(src_id)
+            endpoint_ids.add(tgt_id)
+        tx_labels = self._tx_node_labels.get() or {}
+        resolved = await self._resolve_node_labels(endpoint_ids, tx_labels)
+
+        grouped: dict[tuple[str, str, str], list[dict[str, str]]] = {}
+        for src_id, tgt_id, rel_type in edges:
+            safe_type = _validate_relationship_type(rel_type.upper())
+            src_lbl = resolved.get(src_id)
+            tgt_lbl = resolved.get(tgt_id)
+            if not src_lbl or not tgt_lbl:
+                continue
+            grouped.setdefault((src_lbl, safe_type, tgt_lbl), []).append(
+                {"source_id": src_id, "target_id": tgt_id}
+            )
+
+        deleted = 0
+        for (src_lbl, safe_type, tgt_lbl), rows in grouped.items():
+            query = f"""
+            UNWIND $rows AS row
+            MATCH (a:{src_lbl} {{id: row.source_id}})-[r:{safe_type}]->(b:{tgt_lbl} {{id: row.target_id}})
+            DELETE r
+            RETURN count(r) AS deleted
+            """
+            for i in range(0, len(rows), _BULK_BATCH_SIZE):
+                res = await self.execute_query(
+                    query, {"rows": rows[i : i + _BULK_BATCH_SIZE]}
+                )
+                if res:
+                    deleted += int(res[0]["deleted"])
+        return deleted
+
     async def reconcile_module_symbols(
         self, module_id: str, keep_symbol_ids: list[str]
     ) -> int:
@@ -981,6 +1141,100 @@ class Neo4jClient(LoggerMixin):
         )
         return bool(results and results[0]["total"] > 0)
 
+    @staticmethod
+    def _package_params(package: PackageInfo) -> dict[str, Any]:
+        return {
+            "id": package.id,
+            "path": str(package.path),
+            "name": package.name,
+            "qualified_name": package.qualified_name,
+            "parent_id": package.parent_id,
+            "docstring": package.docstring,
+        }
+
+    @staticmethod
+    def _module_params(module: ModuleInfo) -> dict[str, Any]:
+        return {
+            "id": str(module.id),
+            "path": str(module.path),
+            "name": module.name,
+            "package": module.package,
+            "qualified_name": module.qualified_name,
+            "hash": module.hash,
+            "content_hash": module.content_hash,
+            "declared_imports": module.declared_imports,
+            "lines_of_code": module.lines_of_code,
+            "docstring": module.docstring,
+            **_span_params(
+                module.location,
+                module_id=module.id,
+                relative_path=module.relative_path,
+            ),
+        }
+
+    @staticmethod
+    def _class_params(cls: ClassInfo, parent_id: str) -> dict[str, Any]:
+        return {
+            "parent_id": parent_id,
+            "id": str(cls.id),
+            "name": cls.name,
+            "qualified_name": cls.qualified_name,
+            "hash": cls.hash,
+            "is_abstract": cls.is_abstract,
+            "bases": json.dumps(cls.bases),
+            "line_number": cls.location.line if cls.location else None,
+            "docstring": cls.docstring,
+            **_span_params(
+                _symbol_span(cls.location, cls.span),
+                module_id=cls.module_id,
+                relative_path=cls.relative_path,
+            ),
+        }
+
+    @staticmethod
+    def _function_params(func: FunctionInfo, parent_id: str) -> dict[str, Any]:
+        return {
+            "parent_id": parent_id,
+            "id": str(func.id),
+            "name": func.name,
+            "qualified_name": func.qualified_name,
+            "hash": func.hash or func.body_hash,
+            "is_async": func.is_async,
+            "is_generator": func.is_generator,
+            "is_method": func.is_method,
+            "is_classmethod": func.is_classmethod,
+            "is_staticmethod": func.is_staticmethod,
+            "is_property": func.is_property,
+            "parameters": json.dumps([p.as_dict for p in func.parameters]),
+            "return_type": func.return_type,
+            "complexity": func.complexity,
+            "line_number": func.location.line if func.location else None,
+            "docstring": func.docstring,
+            **_span_params(
+                _symbol_span(func.location, func.span),
+                module_id=func.module_id,
+                relative_path=func.relative_path,
+            ),
+        }
+
+    @staticmethod
+    def _variable_params(var: VariableInfo, parent_id: str) -> dict[str, Any]:
+        return {
+            "parent_id": parent_id,
+            "id": str(var.id),
+            "name": var.name,
+            "scope": var.scope,
+            "type_hint": var.type_hint,
+            "initial_value": var.initial_value,
+            "is_constant": var.is_constant,
+            "line_number": var.location.line if var.location else None,
+            **_span_params(
+                var.location,
+                module_id=var.module_id,
+                relative_path=var.relative_path,
+            ),
+        }
+
     async def create_package(self, package: PackageInfo) -> str:
         """
         Create a package node in the graph.
@@ -1000,15 +1254,8 @@ class Neo4jClient(LoggerMixin):
             p.docstring = $docstring
         RETURN p.id as id
         """
-        params = {
-            "id": package.id,
-            "path": str(package.path),
-            "name": package.name,
-            "qualified_name": package.qualified_name,
-            "parent_id": package.parent_id,
-            "docstring": package.docstring,
-        }
-        result = await self.execute_query(query, params)
+        result = await self.execute_query(query, self._package_params(package))
+        self._record_tx_label(package.id, "Package")
         return result[0]["id"] if result else package.id
 
     async def create_module(self, module: ModuleInfo) -> str:
@@ -1043,24 +1290,8 @@ class Neo4jClient(LoggerMixin):
             m.end_byte = $end_byte
         RETURN m.id as id
         """
-        params = {
-            "id": str(module.id),
-            "path": str(module.path),
-            "name": module.name,
-            "package": module.package,
-            "qualified_name": module.qualified_name,
-            "hash": module.hash,
-            "content_hash": module.content_hash,
-            "declared_imports": module.declared_imports,
-            "lines_of_code": module.lines_of_code,
-            "docstring": module.docstring,
-            **_span_params(
-                module.location,
-                module_id=module.id,
-                relative_path=module.relative_path,
-            ),
-        }
-        result = await self.execute_query(query, params)
+        result = await self.execute_query(query, self._module_params(module))
+        self._record_tx_label(str(module.id), "Module")
         return result[0]["id"] if result else str(module.id)
 
     async def create_class(self, cls: ClassInfo, parent_id: str) -> str:
@@ -1095,23 +1326,8 @@ class Neo4jClient(LoggerMixin):
         MERGE (parent)-[:CONTAINS]->(c)
         RETURN c.id as id
         """
-        params = {
-            "parent_id": parent_id,
-            "id": str(cls.id),
-            "name": cls.name,
-            "qualified_name": cls.qualified_name,
-            "hash": cls.hash,
-            "is_abstract": cls.is_abstract,
-            "bases": json.dumps(cls.bases),
-            "line_number": cls.location.line if cls.location else None,
-            "docstring": cls.docstring,
-            **_span_params(
-                _symbol_span(cls.location, cls.span),
-                module_id=cls.module_id,
-                relative_path=cls.relative_path,
-            ),
-        }
-        result = await self.execute_query(query, params)
+        result = await self.execute_query(query, self._class_params(cls, parent_id))
+        self._record_tx_label(str(cls.id), "Class")
         return result[0]["id"] if result else str(cls.id)
 
     async def create_function(self, func: FunctionInfo, parent_id: str) -> str:
@@ -1153,30 +1369,8 @@ class Neo4jClient(LoggerMixin):
         MERGE (parent)-[:CONTAINS]->(f)
         RETURN f.id as id
         """
-        params = {
-            "parent_id": parent_id,
-            "id": str(func.id),
-            "name": func.name,
-            "qualified_name": func.qualified_name,
-            "hash": func.hash or func.body_hash,
-            "is_async": func.is_async,
-            "is_generator": func.is_generator,
-            "is_method": func.is_method,
-            "is_classmethod": func.is_classmethod,
-            "is_staticmethod": func.is_staticmethod,
-            "is_property": func.is_property,
-            "parameters": json.dumps([p.as_dict for p in func.parameters]),
-            "return_type": func.return_type,
-            "complexity": func.complexity,
-            "line_number": func.location.line if func.location else None,
-            "docstring": func.docstring,
-            **_span_params(
-                _symbol_span(func.location, func.span),
-                module_id=func.module_id,
-                relative_path=func.relative_path,
-            ),
-        }
-        result = await self.execute_query(query, params)
+        result = await self.execute_query(query, self._function_params(func, parent_id))
+        self._record_tx_label(str(func.id), "Function")
         return result[0]["id"] if result else str(func.id)
 
     async def create_variable(self, var: VariableInfo, parent_id: str) -> str:
@@ -1210,22 +1404,8 @@ class Neo4jClient(LoggerMixin):
         MERGE (parent)-[:CONTAINS]->(v)
         RETURN v.id as id
         """
-        params = {
-            "parent_id": parent_id,
-            "id": str(var.id),
-            "name": var.name,
-            "scope": var.scope,
-            "type_hint": var.type_hint,
-            "initial_value": var.initial_value,
-            "is_constant": var.is_constant,
-            "line_number": var.location.line if var.location else None,
-            **_span_params(
-                var.location,
-                module_id=var.module_id,
-                relative_path=var.relative_path,
-            ),
-        }
-        result = await self.execute_query(query, params)
+        result = await self.execute_query(query, self._variable_params(var, parent_id))
+        self._record_tx_label(str(var.id), "Variable")
         return result[0]["id"] if result else str(var.id)
 
     async def create_relationship(self, rel: Relationship) -> None:
@@ -1239,10 +1419,15 @@ class Neo4jClient(LoggerMixin):
             ValueError: If relationship type is not valid
         """
         rel_type = _validate_relationship_type(rel.relationship_type.value.upper())
+        tx_labels = self._tx_node_labels.get() or {}
+        src_lbl = tx_labels.get(rel.source_id)
+        tgt_lbl = tx_labels.get(rel.target_id)
+        src_pattern = f"(source:{src_lbl} {{id: $source_id}})" if src_lbl else "(source {id: $source_id})"
+        tgt_pattern = f"(target:{tgt_lbl} {{id: $target_id}})" if tgt_lbl else "(target {id: $target_id})"
 
         query = f"""
-        MATCH (source {{id: $source_id}})
-        MATCH (target {{id: $target_id}})
+        MATCH {src_pattern}
+        MATCH {tgt_pattern}
         MERGE (source)-[r:{rel_type}]->(target)
         SET r += $properties
         """
@@ -1256,7 +1441,7 @@ class Neo4jClient(LoggerMixin):
 
     async def bulk_create_packages(self, packages: list[PackageInfo]) -> int:
         """
-        Bulk create package nodes.
+        Bulk create package nodes using batched UNWIND queries.
 
         Args:
             packages: List of PackageInfo to create
@@ -1264,15 +1449,31 @@ class Neo4jClient(LoggerMixin):
         Returns:
             Number of packages created
         """
-        for package in packages:
-            await self.create_package(package)
+        if not packages:
+            return 0
+        rows: list[dict[str, Any]] = []
+        for pkg in packages:
+            self._record_tx_label(pkg.id, "Package")
+            rows.append(self._package_params(pkg))
+
+        query = """
+        UNWIND $rows AS row
+        MERGE (p:Package {id: row.id})
+        SET p.path = row.path,
+            p.name = row.name,
+            p.qualified_name = row.qualified_name,
+            p.parent_id = row.parent_id,
+            p.docstring = row.docstring
+        """
+        for i in range(0, len(rows), _BULK_BATCH_SIZE):
+            await self.execute_query(query, {"rows": rows[i : i + _BULK_BATCH_SIZE]})
 
         self.log.info("bulk_packages_created", count=len(packages))
         return len(packages)
 
     async def bulk_create_nodes(self, modules: list[ModuleInfo]) -> int:
         """
-        Bulk create nodes from parsed modules.
+        Bulk create nodes from parsed modules via label-indexed UNWIND batches.
 
         Args:
             modules: List of ModuleInfo to create
@@ -1280,54 +1481,196 @@ class Neo4jClient(LoggerMixin):
         Returns:
             Number of nodes created
         """
-        total_created = 0
+        if not modules:
+            return 0
 
+        module_rows: list[dict[str, Any]] = []
+        # Class and nested-function levels preserve parent creation before child links.
+        class_levels: list[dict[str, list[dict[str, Any]]]] = []
+        direct_func_rows: dict[str, list[dict[str, Any]]] = {"Module": [], "Class": []}
+        nested_func_levels: list[list[dict[str, Any]]] = []
+        var_rows: dict[str, list[dict[str, Any]]] = {"Module": [], "Class": []}
+
+        def collect_nested_funcs(parent_func: FunctionInfo, depth: int) -> int:
+            added = 0
+            while len(nested_func_levels) <= depth:
+                nested_func_levels.append([])
+            for nested in parent_func.nested_functions:
+                self._record_tx_label(str(nested.id), "Function")
+                nested_func_levels[depth].append(
+                    self._function_params(nested, str(parent_func.id))
+                )
+                added += 1 + collect_nested_funcs(nested, depth + 1)
+            return added
+
+        def collect_class(cls: ClassInfo, parent_id: str, parent_label: str, depth: int) -> int:
+            while len(class_levels) <= depth:
+                class_levels.append({"Module": [], "Class": []})
+            self._record_tx_label(str(cls.id), "Class")
+            class_levels[depth][parent_label].append(self._class_params(cls, parent_id))
+            added = 1
+            for method in cls.methods:
+                self._record_tx_label(str(method.id), "Function")
+                direct_func_rows["Class"].append(self._function_params(method, str(cls.id)))
+                added += 1 + collect_nested_funcs(method, 0)
+            for var in cls.all_variables:
+                self._record_tx_label(str(var.id), "Variable")
+                var_rows["Class"].append(self._variable_params(var, str(cls.id)))
+                added += 1
+            for nested_cls in cls.nested_classes:
+                added += collect_class(nested_cls, str(cls.id), "Class", depth + 1)
+            return added
+
+        total_created = 0
         for module in modules:
-            await self.create_module(module)
+            self._record_tx_label(str(module.id), "Module")
+            module_rows.append(self._module_params(module))
             total_created += 1
 
             for cls in module.classes:
-                await self._create_class_recursive(cls, str(module.id))
-                total_created += 1 + len(cls.methods) + len(cls.all_variables)
-
+                total_created += collect_class(cls, str(module.id), "Module", 0)
             for func in module.functions:
-                await self.create_function(func, str(module.id))
-                total_created += 1
-                total_created += await self._create_nested_functions(func)
-
+                self._record_tx_label(str(func.id), "Function")
+                direct_func_rows["Module"].append(
+                    self._function_params(func, str(module.id))
+                )
+                total_created += 1 + collect_nested_funcs(func, 0)
             for var in module.variables:
-                await self.create_variable(var, str(module.id))
+                self._record_tx_label(str(var.id), "Variable")
+                var_rows["Module"].append(self._variable_params(var, str(module.id)))
                 total_created += 1
+
+        mod_query = """
+        UNWIND $rows AS row
+        MERGE (m:Module {id: row.id})
+        SET m.path = row.path,
+            m.name = row.name,
+            m.package = row.package,
+            m.qualified_name = row.qualified_name,
+            m.hash = row.hash,
+            m.content_hash = row.content_hash,
+            m.declared_imports = row.declared_imports,
+            m.lines_of_code = row.lines_of_code,
+            m.docstring = row.docstring,
+            m.last_modified = datetime(),
+            m.module_id = row.module_id,
+            m.relative_path = row.relative_path,
+            m.start_line = row.start_line,
+            m.start_column = row.start_column,
+            m.end_line = row.end_line,
+            m.end_column = row.end_column,
+            m.start_byte = row.start_byte,
+            m.end_byte = row.end_byte
+        """
+        for i in range(0, len(module_rows), _BULK_BATCH_SIZE):
+            await self.execute_query(mod_query, {"rows": module_rows[i : i + _BULK_BATCH_SIZE]})
+
+        for level_by_parent in class_levels:
+            for parent_label, rows in level_by_parent.items():
+                if not rows:
+                    continue
+                cls_query = f"""
+                UNWIND $rows AS row
+                MATCH (parent:{parent_label} {{id: row.parent_id}})
+                MERGE (c:Class {{id: row.id}})
+                SET c.name = row.name,
+                    c.qualified_name = row.qualified_name,
+                    c.hash = row.hash,
+                    c.is_abstract = row.is_abstract,
+                    c.bases = row.bases,
+                    c.line_number = row.line_number,
+                    c.docstring = row.docstring,
+                    c.module_id = row.module_id,
+                    c.relative_path = row.relative_path,
+                    c.start_line = row.start_line,
+                    c.start_column = row.start_column,
+                    c.end_line = row.end_line,
+                    c.end_column = row.end_column,
+                    c.start_byte = row.start_byte,
+                    c.end_byte = row.end_byte
+                MERGE (parent)-[:CONTAINS]->(c)
+                """
+                for i in range(0, len(rows), _BULK_BATCH_SIZE):
+                    await self.execute_query(cls_query, {"rows": rows[i : i + _BULK_BATCH_SIZE]})
+
+        def _func_unwind_query(parent_label: str) -> str:
+            return f"""
+            UNWIND $rows AS row
+            MATCH (parent:{parent_label} {{id: row.parent_id}})
+            MERGE (f:Function {{id: row.id}})
+            SET f.name = row.name,
+                f.qualified_name = row.qualified_name,
+                f.hash = row.hash,
+                f.is_async = row.is_async,
+                f.is_generator = row.is_generator,
+                f.is_method = row.is_method,
+                f.is_classmethod = row.is_classmethod,
+                f.is_staticmethod = row.is_staticmethod,
+                f.is_property = row.is_property,
+                f.parameters = row.parameters,
+                f.return_type = row.return_type,
+                f.complexity = row.complexity,
+                f.line_number = row.line_number,
+                f.docstring = row.docstring,
+                f.module_id = row.module_id,
+                f.relative_path = row.relative_path,
+                f.start_line = row.start_line,
+                f.start_column = row.start_column,
+                f.end_line = row.end_line,
+                f.end_column = row.end_column,
+                f.start_byte = row.start_byte,
+                f.end_byte = row.end_byte
+            MERGE (parent)-[:CONTAINS]->(f)
+            """
+
+        for parent_label, rows in direct_func_rows.items():
+            if not rows:
+                continue
+            fn_query = _func_unwind_query(parent_label)
+            for i in range(0, len(rows), _BULK_BATCH_SIZE):
+                await self.execute_query(fn_query, {"rows": rows[i : i + _BULK_BATCH_SIZE]})
+
+        nested_fn_query = _func_unwind_query("Function")
+        for level_rows in nested_func_levels:
+            if not level_rows:
+                continue
+            for i in range(0, len(level_rows), _BULK_BATCH_SIZE):
+                await self.execute_query(
+                    nested_fn_query, {"rows": level_rows[i : i + _BULK_BATCH_SIZE]}
+                )
+
+        for parent_label, rows in var_rows.items():
+            if not rows:
+                continue
+            var_query = f"""
+            UNWIND $rows AS row
+            MATCH (parent:{parent_label} {{id: row.parent_id}})
+            MERGE (v:Variable {{id: row.id}})
+            SET v.name = row.name,
+                v.scope = row.scope,
+                v.type_hint = row.type_hint,
+                v.initial_value = row.initial_value,
+                v.is_constant = row.is_constant,
+                v.line_number = row.line_number,
+                v.module_id = row.module_id,
+                v.relative_path = row.relative_path,
+                v.start_line = row.start_line,
+                v.start_column = row.start_column,
+                v.end_line = row.end_line,
+                v.end_column = row.end_column,
+                v.start_byte = row.start_byte,
+                v.end_byte = row.end_byte
+            MERGE (parent)-[:CONTAINS]->(v)
+            """
+            for i in range(0, len(rows), _BULK_BATCH_SIZE):
+                await self.execute_query(var_query, {"rows": rows[i : i + _BULK_BATCH_SIZE]})
 
         self.log.info("bulk_nodes_created", count=total_created)
         return total_created
 
-    async def _create_nested_functions(self, func: FunctionInfo) -> int:
-        """Recursively create functions defined inside ``func``."""
-        created = 0
-        for nested in func.nested_functions:
-            await self.create_function(nested, str(func.id))
-            created += 1
-            created += await self._create_nested_functions(nested)
-        return created
-
-    async def _create_class_recursive(self, cls: ClassInfo, parent_id: str) -> None:
-        """Recursively create a class and its members."""
-        class_id = await self.create_class(cls, parent_id)
-
-        for method in cls.methods:
-            await self.create_function(method, class_id)
-            await self._create_nested_functions(method)
-
-        for var in cls.all_variables:
-            await self.create_variable(var, class_id)
-
-        for nested in cls.nested_classes:
-            await self._create_class_recursive(nested, class_id)
-
     async def bulk_create_relationships(self, relationships: list[Relationship]) -> int:
         """
-        Bulk create relationships.
+        Bulk create relationships via label-indexed UNWIND batches.
 
         Args:
             relationships: List of Relationship to create
@@ -1335,8 +1678,41 @@ class Neo4jClient(LoggerMixin):
         Returns:
             Number of relationships created
         """
+        if not relationships:
+            return 0
+
+        endpoint_ids: set[str] = set()
         for rel in relationships:
-            await self.create_relationship(rel)
+            endpoint_ids.add(rel.source_id)
+            endpoint_ids.add(rel.target_id)
+        tx_labels = self._tx_node_labels.get() or {}
+        resolved = await self._resolve_node_labels(endpoint_ids, tx_labels)
+
+        grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        for rel in relationships:
+            rel_type = _validate_relationship_type(rel.relationship_type.value.upper())
+            src_lbl = resolved.get(rel.source_id)
+            tgt_lbl = resolved.get(rel.target_id)
+            if not src_lbl or not tgt_lbl:
+                continue
+            grouped.setdefault((src_lbl, rel_type, tgt_lbl), []).append(
+                {
+                    "source_id": rel.source_id,
+                    "target_id": rel.target_id,
+                    "properties": rel.properties,
+                }
+            )
+
+        for (src_lbl, rel_type, tgt_lbl), rows in grouped.items():
+            query = f"""
+            UNWIND $rows AS row
+            MATCH (source:{src_lbl} {{id: row.source_id}})
+            MATCH (target:{tgt_lbl} {{id: row.target_id}})
+            MERGE (source)-[r:{rel_type}]->(target)
+            SET r += row.properties
+            """
+            for i in range(0, len(rows), _BULK_BATCH_SIZE):
+                await self.execute_query(query, {"rows": rows[i : i + _BULK_BATCH_SIZE]})
 
         self.log.info("bulk_relationships_created", count=len(relationships))
         return len(relationships)

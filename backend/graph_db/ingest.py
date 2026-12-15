@@ -161,6 +161,12 @@ def structural_contains_edges(
     return edges
 
 
+_CHUNKED_MODULE_LIMIT = 2500
+_CHUNKED_REL_LIMIT = 25000
+_INGEST_MODULE_CHUNK = 2000
+_INGEST_REL_CHUNK = 15000
+
+
 async def store_project_index(
     client: Neo4jClient,
     project: ProjectInfo,
@@ -174,7 +180,10 @@ async def store_project_index(
     Store a fully parsed project with project-scoped reconciliation.
 
     One transaction covers deletions, node/edge writes and the conditional
-    revision bump, so the graph and its indexing metadata stay consistent.
+    revision bump for typical updates, so the graph and its indexing metadata
+    stay consistent. Initial ingests exceeding Neo4j's per-transaction memory
+    budget write bounded chunks with revision 0 and commit revision 1 only at
+    completion, rolling back all project data on failure.
 
     Raises:
         IncompleteIngestionError: when ``parse_errors`` is non-empty —
@@ -200,7 +209,8 @@ async def store_project_index(
     old_baselines = {
         entry["id"]: entry for entry in await client.get_module_baselines(project.id)
     }
-    old_revision = await client.get_project_revision(project.id)
+    old_revision_raw = await client.get_project_revision(project.id)
+    old_revision = old_revision_raw if isinstance(old_revision_raw, int) else 0
 
     new_module_ids = {m.id for m in modules}
     new_package_ids = {p.id for p in packages}
@@ -227,6 +237,7 @@ async def store_project_index(
         if not is_package_dir(root_dir / package_id.removeprefix(prefix))
     )
     obsolete_edges = sorted(old_edges - new_edges)
+    missing_edges = new_edges - old_edges
 
     # --- change detection for the revision ------------------------------
     changed = bool(obsolete_modules or obsolete_packages or obsolete_edges)
@@ -239,11 +250,59 @@ async def store_project_index(
     if not changed:
         changed = old_module_ids != new_module_ids or old_package_ids != new_package_ids
 
+    # Unchanged reindex fast-path: skip full graph merges unless ranges are missing
+    # or edges are incomplete (preserves legacy backfill and repair behavior).
+    if (
+        old_revision > 0
+        and not changed
+        and not missing_edges
+        and not await client.has_missing_source_ranges(project.id)
+    ):
+        stats.revision = old_revision
+        stats.changed = False
+        return stats
+
+    root_package_ids = [p.id for p in packages if not p.parent_id]
+
+    # Large fresh ingest: keep within Neo4j's per-transaction memory budget while
+    # holding revision at 0 until final commit and deleting partial data on error.
+    if (
+        old_revision == 0
+        and not old_module_ids
+        and not old_package_ids
+        and (len(modules) > _CHUNKED_MODULE_LIMIT or len(relationships) > _CHUNKED_REL_LIMIT)
+    ):
+        try:
+            async with client.graph_update():
+                await client.create_project(project, initial_revision=0)
+                await client.bulk_create_packages(packages)
+                await client.link_project_roots(project.id, root_package_ids)
+
+            for i in range(0, len(modules), _INGEST_MODULE_CHUNK):
+                async with client.graph_update():
+                    stats.nodes_created += await client.bulk_create_nodes(
+                        modules[i : i + _INGEST_MODULE_CHUNK]
+                    )
+
+            for i in range(0, len(relationships), _INGEST_REL_CHUNK):
+                async with client.graph_update():
+                    stats.relationships_created += await client.bulk_create_relationships(
+                        relationships[i : i + _INGEST_REL_CHUNK]
+                    )
+
+            async with client.graph_update():
+                stats.revision = await client.set_project_revision(project.id, 1)
+        except Exception:
+            await client.delete_project_data(project.id)
+            raise
+
+        stats.changed = True
+        return stats
+
     # --- one atomic transaction -----------------------------------------
     async with client.graph_update():
         await client.create_project(project)
         await client.bulk_create_packages(packages)
-        root_package_ids = [p.id for p in packages if not p.parent_id]
         await client.link_project_roots(project.id, root_package_ids)
 
         if obsolete_packages:
@@ -255,9 +314,11 @@ async def store_project_index(
                 obsolete_modules
             )
 
-        # Symbol reconciliation: only for modules whose content actually
-        # changed (or are new), keeping equivalent reindexes cheap.
+        # Symbol reconciliation: only for already-existing modules whose content
+        # actually changed, keeping fresh ingest and unchanged reindexes cheap.
         for module in modules:
+            if module.id not in old_module_ids:
+                continue
             base = old_baselines.get(module.id)
             content_changed = base is None or (
                 (base.get("content_hash") or "") != module.content_hash
@@ -268,10 +329,8 @@ async def store_project_index(
                 module.id, module_symbol_ids(module)
             )
 
-        for source_id, target_id, rel_type in obsolete_edges:
-            stats.edges_deleted += await client.delete_edge(
-                source_id, target_id, rel_type
-            )
+        if obsolete_edges:
+            stats.edges_deleted += await client.bulk_delete_edges(obsolete_edges)
 
         stats.nodes_created = await client.bulk_create_nodes(modules)
         stats.relationships_created = await client.bulk_create_relationships(
