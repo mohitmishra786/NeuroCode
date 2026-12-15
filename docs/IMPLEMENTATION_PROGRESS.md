@@ -678,62 +678,82 @@ Blocked / Deferred (with justification).
 ## Phase 5 — P1 — Change impact analysis
 
 - **Priority:** P1 (primary product differentiator)
-- **Status:** Pending
-- **Concrete continuation plan (read this before starting):**
-
-  The ground is fully prepared; Phase 5 starts from a clean state:
-
-  1. **Fixture first** — create
-     `backend/tests/fixtures/impact_pkg/` with a hand-derived expected
-     impact graph: `controller.py -> service.py -> repository.py ->
-     database.py` (CALLS chain via imports), one independent sibling
-     branch, one cyclic dependency, and a test module importing the
-     service (`tests/test_service.py` naming so "affected tests" is
-     detectable by name/path convention — document the convention).
-     Write expected caller sets per depth in a JSON file, independently
-     derived.
-  2. **Backend** — add Cypher traversal queries to
-     `graph_db/neo4j_client.py` (reverse CALLS/IMPORTS traversal with
-     `*1..n` bounded depth, cycle-safe by design since bounded depth,
-     deterministic ORDER BY id; forward deps similarly). New routes in
-     `backend/api/routes/graph.py`:
-     - `GET /graph/impact/{node_id:path}` — direct + transitive callers
-       (CALLS/INSTANTIATES/IMPORTS incoming), outgoing dependencies, per-
-       result dependency paths (each result must include a valid path),
-       `max_depth` (default 3, cap 10), `relationship` filter, `project`
-       scoping implicit via node ID prefix; response models distinguish
-       `confirmed` (CALLS/INHERITS/IMPORTS) from nothing else — we emit
-       no heuristic edges, so all results are confirmed; document that.
-     - `GET /graph/callers/{node_id:path}`, `GET /graph/callees/{node_id:path}`
-     - `GET /graph/dependency-path` — `?from=&to=` shortest bounded path
-       over CALLS/IMPORTS.
-     - `GET /graph/affected-tests/{node_id:path}` — callers/importers
-       whose module path or name matches test conventions
-       (`test_*.py`, `tests/`, `*_test.py`); label as heuristic-by-name.
-     - Result limits + pagination on every endpoint; document in
-       docs/API.md and new docs/IMPACT_ANALYSIS.md.
-  3. **Tests** — unit: route/model shape with the FakeGraphStore-style
-     client; **integration** (reuse the disposable-Neo4j module fixture
-     pattern from `tests/test_incremental_integration.py`): index
-     `impact_pkg`, assert repository selection surfaces service +
-     controller but NOT the independent branch; depth=1 excludes
-     controller; cycles terminate; every result includes a valid path;
-     repeated queries are stable.
-  4. **Frontend** — `ImpactPanel.tsx` (direct callers, indirect callers,
-     dependencies, affected modules, potentially affected tests, depth
-     selector, relationship filters, clickable paths that navigate to
-     graph nodes via existing `focusNode`, clear-analysis action,
-     loading/empty/error states, keyboard-accessible controls) + a store
-     slice (`impactStore.ts`) + tests. Wire into App beside
-     NodeInfoPanel.
-  5. Verify: full backend + frontend suites, live stack check, docs
-     (API.md, IMPACT_ANALYSIS.md, CHANGELOG), tracker update, commit
-     `feat(impact): implement dependency impact analysis`.
-
-  Key invariants to carry forward: never claim breakage — results are
-  "could be affected" reachability facts; all edges are statically
-  confirmed (no heuristic edges exist in the canonical graph since
-  Phase 1); IDs are project-scoped so all queries isolate projects by
-  construction.
+- **Status:** Verified
+- **Problem statement:** After selecting any symbol, engineers need to know
+  which callers, importers, subclasses, modules, and tests could be affected by
+  modifying it, with explicit static-reachability paths and strict project
+  isolation.
+- **Implementation summary:**
+  - **Fixture & hand-reviewed contract:** Created
+    `backend/tests/fixtures/impact_pkg/` (16 files covering the
+    `controller.handle -> service.run -> repository.fetch -> database.read`
+    chain, `tests/test_service.py::test_run`, unrelated branch, 2-cycle,
+    diamond with equal shortest paths, `INHERITS`, imported alias, same-named
+    function in another module, and sibling symbols) plus
+    `backend/tests/fixtures/impact_expected.json`.
+  - **Backend traversal & API:**
+    - `backend/graph_db/neo4j_client.py`: added `graph_read()` single-snapshot
+      read transaction plus bounded single-hop queries `get_impact_node`,
+      `get_structural_children_frontier`, and `get_dependency_frontier`.
+    - `backend/graph_db/impact_service.py`: added `ImpactAnalysisService` with
+      project-scoped level-by-level BFS (`CALLS`, `IMPORTS`, `INHERITS`),
+      depth defaults/caps (impact/tests default 3, callers/callees default 1,
+      dependency-path default 10; all capped at 10), traversal work bounds
+      (`MAX_TRAVERSAL_NODES=2000`, `MAX_STEP_EDGES=5000`), `Module`/`Class`
+      seed ownership expansion (without incrementing dependency depth and
+      without mid-traversal sibling leakage), deterministic tie-breaking,
+      naming-heuristic test detection, and snapshot revision consistency.
+    - `backend/api/routes/graph.py`: added `GET /graph/impact/{node_id:path}`,
+      `GET /graph/callers/{node_id:path}`, `GET /graph/callees/{node_id:path}`,
+      `GET /graph/dependency-path`, and
+      `GET /graph/affected-tests/{node_id:path}`.
+  - **Frontend explorer experience:**
+    - `frontend/src/stores/impactStore.ts`: Zustand store with in-flight
+      request cancellation / stale-response discarding, graph highlight sets,
+      and per-project revision invalidation across live `graph_updated` and
+      WebSocket reconnect `connected` messages (updates to other projects do
+      not erase valid results).
+    - `frontend/src/components/ImpactPanel.tsx`: Analyze impact action for
+      functions, methods, classes, and modules; depth (1–10) and relationship
+      filters; separated sections (direct callers/dependents, indirect,
+      outgoing dependencies, affected modules, potentially affected tests with
+      naming-heuristic badge); clickable path navigation via `focusNode`;
+      loading, empty, truncated, unavailable, and retry states.
+    - `frontend/src/stores/treeStore.ts`: fixed `focusNode` top-down ancestor
+      expansion and `selectNode` React Flow selection flag; wired highlighting
+      in `CircleNode.tsx` and `TypedEdge.tsx`, revision hooks in
+      `useWebSocket.ts`, and sidebar layout in `App.tsx` / `App.css`.
+- **Tests added:**
+  - Backend: `tests/test_impact_unit.py` (4 tests),
+    `tests/test_impact_integration.py` (3 disposable-Neo4j integration tests
+    covering exact hand-reviewed fixture outcomes, diamond tie-breaking,
+    cycles, aliases, inheritance, ownership expansion, slashed keys,
+    pagination, validation errors, and concurrent write snapshot consistency).
+  - Frontend: `src/stores/impactStore.test.ts` (4 tests),
+    `src/components/__tests__/ImpactPanel.test.tsx` (3 tests), `focusNode`
+    ancestor-expansion test in `src/stores/treeStore.test.ts`, and
+    `frontend/e2e/impact-analysis.mjs` (7 Chromium E2E checks).
+- **Verification commands & results:**
+  - `(cd backend && .venv/bin/ruff check . && .venv/bin/mypy . && .venv/bin/python -m pytest -v -rs)` —
+    ruff exit 0, mypy exit 0 (61 files), pytest exit 0 (**216 passed**, 0 skipped, 0 failed)
+  - `(cd frontend && npm ci && npm run lint && npm run type-check && npm run test -- --run && npm run build)` —
+    all exit 0 (**159 passed** across 17 test files, production build clean)
+  - `(cd frontend && npm run test:e2e)` — exit 0 (**23/23 checks**: 16 in
+    `e2e/live-graph.mjs` + 7 in `e2e/impact-analysis.mjs`)
+  - `backend/.venv/bin/python scripts/verify_phase4_live.py` — exit 0 (all live
+    WebSocket & restart catch-up checks passed)
+- **Remaining limitations:**
+  - Unresolved dynamic calls, reflection, monkey-patching, and runtime-only
+    dispatch are excluded from static reachability.
+  - Inherited `self.method()` calls resolve against the defining class rather
+    than the MRO.
+  - Affected-test identification uses a Python naming heuristic
+    (`test_*.py`, `*_test.py`, `tests/`).
+  - CLI startup Neo4j connection retry, CI automation for browser E2E, and PEP
+    420 namespace packages remain in the backlog.
+- **Commit SHAs:** `e51df7b` (incremental closure integrity & watcher retry),
+  `7210015` (impact fixture & expected contract), `77a1a20` (impact service &
+  routes), `5e0814a` (frontend ImpactPanel & E2E), plus final docs/config commit.
+- **Next milestone:** Phase 6 can safely start.
 
 ---

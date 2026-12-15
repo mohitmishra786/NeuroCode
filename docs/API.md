@@ -203,6 +203,212 @@ Paths outside every indexed project are rejected with 400.
 }
 ```
 
+**Response:**
+```json
+{
+  "status": "completed",
+  "files_updated": 1,
+  "nodes_added": 0,
+  "nodes_modified": 1,
+  "nodes_removed": 0,
+  "revision": 2,
+  "errors": []
+}
+```
+
+If any required input in a project batch (a changed file, an unchanged
+importer, or an unchanged dependency in the linking closure) fails to read or
+parse, that project's batch aborts before any writes so its previous graph,
+baselines, and revision remain untouched. The endpoint returns
+`status: "incomplete"` with the failing path(s) in `errors` (and when a batch
+spans multiple projects, healthy projects still commit independently).
+
+---
+
+## Impact Analysis
+
+See [IMPACT_ANALYSIS.md](IMPACT_ANALYSIS.md) for static reachability
+semantics, ownership expansion, deterministic tie-breaking, and documented
+limitations.
+
+### GET /graph/impact/{node_id:path}
+Bounded incoming dependents and outgoing dependencies with edge-path evidence.
+
+**Query Parameters:**
+- `max_depth` (int, optional): Traversal depth, `1..10` (default: `3`)
+- `relationships` (string, optional): Comma-separated `CALLS`, `IMPORTS`, `INHERITS` (default: all three; `relationship` is accepted as an alias)
+- `project` (string, optional): Expected project key (rejects mismatches with `400`)
+- `limit` (int, optional): Page size `1..500` (default: `100`)
+- `offset` (int, optional): Pagination offset `>= 0` (default: `0`)
+
+**Example Request:**
+`GET /graph/impact/impact::repository.py::fetch?max_depth=2&relationships=CALLS`
+
+**Example Response:**
+```json
+{
+  "node": {
+    "id": "impact::repository.py::fetch",
+    "name": "fetch",
+    "type": "function",
+    "qualified_name": "repository.fetch",
+    "file_path": "repository.py",
+    "line_number": 4
+  },
+  "project": "impact",
+  "revision": 1,
+  "max_depth": 2,
+  "relationships": ["CALLS"],
+  "semantics": "static_reachability",
+  "disclaimer": "Static reachability over confirmed CALLS, IMPORTS, and INHERITS edges; indicates code that could be affected and never predicts definite runtime breakage.",
+  "incoming": [
+    {
+      "id": "impact::service.py::run",
+      "name": "run",
+      "type": "function",
+      "qualified_name": "service.run",
+      "file_path": "service.py",
+      "line_number": 4,
+      "depth": 1,
+      "relationship_types": ["CALLS"],
+      "path": [
+        {
+          "source_id": "impact::service.py::run",
+          "target_id": "impact::repository.py::fetch",
+          "relationship_type": "CALLS"
+        }
+      ],
+      "via_owned_symbol": null,
+      "reason": "Calls repository.fetch (depth 1)",
+      "confidence": "confirmed"
+    },
+    {
+      "id": "impact::controller.py::handle",
+      "name": "handle",
+      "type": "function",
+      "qualified_name": "controller.handle",
+      "file_path": "controller.py",
+      "line_number": 4,
+      "depth": 2,
+      "relationship_types": ["CALLS"],
+      "path": [
+        {
+          "source_id": "impact::controller.py::handle",
+          "target_id": "impact::service.py::run",
+          "relationship_type": "CALLS"
+        },
+        {
+          "source_id": "impact::service.py::run",
+          "target_id": "impact::repository.py::fetch",
+          "relationship_type": "CALLS"
+        }
+      ],
+      "via_owned_symbol": null,
+      "reason": "Transitively depends on repository.fetch via CALLS -> CALLS (depth 2)",
+      "confidence": "confirmed"
+    }
+  ],
+  "outgoing": [
+    {
+      "id": "impact::database.py::read",
+      "name": "read",
+      "type": "function",
+      "qualified_name": "database.read",
+      "file_path": "database.py",
+      "line_number": 1,
+      "depth": 1,
+      "relationship_types": ["CALLS"],
+      "path": [
+        {
+          "source_id": "impact::repository.py::fetch",
+          "target_id": "impact::database.py::read",
+          "relationship_type": "CALLS"
+        }
+      ],
+      "via_owned_symbol": null,
+      "reason": "Called by repository.fetch (depth 1)",
+      "confidence": "confirmed"
+    }
+  ],
+  "affected_modules": [
+    {
+      "id": "impact::service.py",
+      "name": "service",
+      "file_path": "service.py",
+      "min_depth": 1,
+      "impacted_count": 1,
+      "relationship_types": ["CALLS"],
+      "reason": "Contains or represents 1 reachable dependent(s) (min depth 1)"
+    }
+  ],
+  "affected_tests": [
+    {
+      "id": "impact::tests/test_service.py::test_run",
+      "name": "test_run",
+      "type": "function",
+      "qualified_name": "tests.test_service.test_run",
+      "file_path": "tests/test_service.py",
+      "line_number": 4,
+      "depth": 2,
+      "relationship_types": ["CALLS"],
+      "path": [
+        {
+          "source_id": "impact::tests/test_service.py::test_run",
+          "target_id": "impact::service.py::run",
+          "relationship_type": "CALLS"
+        },
+        {
+          "source_id": "impact::service.py::run",
+          "target_id": "impact::repository.py::fetch",
+          "relationship_type": "CALLS"
+        }
+      ],
+      "via_owned_symbol": null,
+      "reason": "Transitively depends on repository.fetch via CALLS -> CALLS (depth 2)",
+      "confidence": "confirmed"
+    }
+  ],
+  "total_incoming": 3,
+  "total_outgoing": 1,
+  "has_more_incoming": false,
+  "has_more_outgoing": false,
+  "limit": 100,
+  "offset": 0,
+  "truncated": false,
+  "summary": {
+    "direct_incoming": 1,
+    "indirect_incoming": 2,
+    "outgoing": 1,
+    "affected_modules": 3,
+    "affected_tests": 1
+  },
+  "limitations": [
+    "Unresolved dynamic calls (getattr, reflection, monkey-patching, dynamic dispatch) are not included."
+  ]
+}
+```
+
+### GET /graph/callers/{node_id:path}
+Incoming `CALLS` paths (direct callers by default: `max_depth=1`, max `10`, paginated via `limit`/`offset`).
+
+### GET /graph/callees/{node_id:path}
+Outgoing `CALLS` paths (direct callees by default: `max_depth=1`, max `10`, paginated via `limit`/`offset`).
+
+### GET /graph/dependency-path
+Shortest deterministic directed path between two symbols in the same project.
+
+**Query Parameters:**
+- `from` (string, required): Source canonical node ID
+- `to` (string, required): Target canonical node ID
+- `max_depth` (int, optional): `1..10` (default: `10`)
+- `relationships` (string, optional): Comma-separated `CALLS`, `IMPORTS`, `INHERITS`
+- `project` (string, optional): Expected project key
+
+Returns `found: false` and empty `path`/`nodes` when unreachable within `max_depth`; returns `400` across distinct projects or malformed filters, and `404` when either endpoint is missing.
+
+### GET /graph/affected-tests/{node_id:path}
+Reachable tests identified by Python naming heuristics (`detection_method: "naming_heuristic"`), supporting `max_depth` (default `3`, cap `10`), `relationships`, `project`, `limit`, and `offset`.
+
 ### DELETE /graph/clear
 Clear all data from the graph.
 

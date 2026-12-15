@@ -50,6 +50,30 @@ root wins; batches spanning projects are split and applied per project):
    the previous graph, baseline and revision intact; the same request
    can simply be retried.
 
+## Incomplete updates and retry recovery
+
+If any required input for a project batch fails to read or parse — including
+edited files, unchanged importers, or unchanged dependencies needed during
+closure linking — the project batch aborts with `IncompleteIngestionError`
+before any Neo4j write runs:
+
+- **Distinction preserved:** confirmed deletions (`not path.exists()`) and
+  unresolved imports that never existed in the project proceed normally; only
+  present/required inputs that fail to read or parse abort the batch.
+- **No partial commits or silent no-ops:** prior nodes, edges, content hashes,
+  declaration metadata, and `Project.revision` stay unchanged. `POST /graph/update`
+  returns `status: "incomplete"` with the failed path(s) in `errors`. Retrying
+  the same edited bytes repairs the graph once the file is readable again.
+- **Per-project isolation:** in batches spanning multiple projects, an
+  incomplete failure in one project never blocks another project's commit or
+  WebSocket broadcast.
+- **Watcher recovery:** `WatchService` coalesces duplicate events, retries
+  incomplete projects with bounded exponential backoff even when no new
+  filesystem event arrives, broadcasts only committed revisions (emitting one
+  notification upon retry recovery), reports exhausted retries, and cancels
+  pending retry tasks on shutdown. Startup catch-up scans (`start_all_indexed`)
+  route unreadable files into the same bounded retry path.
+
 ## Full reindexing (reconciliation)
 
 Re-running `POST /graph/parse` (or the CLI) does not merely merge: it

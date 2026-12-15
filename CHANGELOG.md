@@ -8,8 +8,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Phase 5 — Change Impact Analysis:**
+  - Reusable bounded traversal service (`backend/graph_db/impact_service.py`)
+    using single-snapshot Neo4j read transactions (`Neo4jClient.graph_read()`)
+    for consistent paths and revisions under concurrent writes
+  - New REST endpoints: `GET /graph/impact/{node_id:path}`,
+    `GET /graph/callers/{node_id:path}`, `GET /graph/callees/{node_id:path}`,
+    `GET /graph/dependency-path`, and `GET /graph/affected-tests/{node_id:path}`
+    with depth bounds (1–10), relationship filtering (`CALLS`, `IMPORTS`,
+    `INHERITS`), pagination, module/class ownership expansion, deterministic
+    diamond tie-breaking, and naming-heuristic affected-test detection
+  - Hand-reviewed impact fixture (`backend/tests/fixtures/impact_pkg/` and
+    `impact_expected.json`), unit tests, and disposable-Neo4j integration tests
+  - Explorer UI: `ImpactPanel.tsx`, `impactStore.ts`, graph highlighting in
+    `CircleNode` / `TypedEdge`, clickable `focusNode` path navigation, and
+    per-project revision invalidation across live updates and WebSocket reconnects
+  - Chromium E2E impact analysis scenario (`frontend/e2e/impact-analysis.mjs`)
+  - Documentation in `docs/IMPACT_ANALYSIS.md` and `docs/API.md`
+
 ### Fixed
 
+- **Incomplete incremental closure safety:** `_apply_updates` / `_parse_closure`
+  no longer swallow read/parse failures on changed files or unchanged closure
+  importers/dependencies; incomplete project batches abort before Neo4j writes,
+  `POST /graph/update` returns `status: "incomplete"` with `errors`, multi-project
+  batches isolate failures per project, and `WatchService` retries transient
+  failures with bounded backoff (including startup catch-up), coalesces
+  duplicate events, reports exhausted retries, and cancels pending retries at
+  shutdown
+- `treeStore.focusNode` now walks ancestor containers top-down and `selectNode`
+  updates React Flow's `selected` state so programmatic path navigation selects
+  nested symbols reliably
 - **Independent-review remediation (four reproduced integration
   failures):** incremental updates no longer drop the changed module's
   outgoing dependency relationships (a comment-only edit used to delete
