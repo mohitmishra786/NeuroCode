@@ -6,6 +6,7 @@ import hashlib
 import os
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -437,3 +438,232 @@ async def test_invalid_utf8_with_a_matching_hash_is_unsupported(
     assert response.status_code == 422, response.text
     assert response.json()["error"]["code"] == "unsupported"
     assert "text" not in response.json()["error"]
+
+
+async def test_concurrent_reindex_does_not_mix_revisions_in_source_excerpt(
+    source_client: Neo4jClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A full reindex between node read and revision read must not mix spans."""
+    root = tmp_path / "proj"
+    v1 = b"def f():\n    return 1\n"
+    v2 = b"# inserted\ndef f():\n    return 2\n"
+    _write_project(root, v1)
+    await _index(source_client, root, "p")
+
+    node_id = "p::spans.py::f"
+    interleaved = False
+    original_get_node = source_client.get_node_by_id
+
+    async def interleave_once(target_id: str) -> dict[str, Any] | None:
+        nonlocal interleaved
+        row = await original_get_node(target_id)
+        if not interleaved and target_id == node_id:
+            interleaved = True
+            monkeypatch.setattr(source_client, "get_node_by_id", original_get_node)
+            _write_project(root, v2)
+            await _index(source_client, root, "p")
+        return row
+
+    monkeypatch.setattr(source_client, "get_node_by_id", interleave_once)
+    response = await _get(source_client, node_id)
+
+    assert interleaved is True
+    assert response.headers["cache-control"] == "no-store"
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["revision"] == 2
+    assert body["content_hash"] == hashlib.sha256(v2).hexdigest()
+    assert body["definition"] == {
+        "start_line": 2,
+        "start_column": 0,
+        "end_line": 3,
+        "end_column": 12,
+        "start_byte": 11,
+        "end_byte": 32,
+    }
+    assert body["excerpt"] == body["definition"]
+    assert body["text"] == "def f():\n    return 2"
+    assert body["selection_start"] == 0
+    assert body["selection_end"] == 21
+
+    fresh = await _get(source_client, node_id, expected_revision=2)
+    assert fresh.status_code == 200, fresh.text
+    assert fresh.json() == body
+
+
+async def test_concurrent_reindex_conflicts_when_expected_revision_is_pinned(
+    source_client: Neo4jClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An explicit expected_revision=1 must conflict if revision 2 commits mid-read."""
+    root = tmp_path / "proj"
+    v1 = b"def f():\n    return 1\n"
+    v2 = b"# inserted\ndef f():\n    return 2\n"
+    _write_project(root, v1)
+    await _index(source_client, root, "p")
+
+    node_id = "p::spans.py::f"
+    interleaved = False
+    original_get_node = source_client.get_node_by_id
+
+    async def interleave_once(target_id: str) -> dict[str, Any] | None:
+        nonlocal interleaved
+        row = await original_get_node(target_id)
+        if not interleaved and target_id == node_id:
+            interleaved = True
+            monkeypatch.setattr(source_client, "get_node_by_id", original_get_node)
+            _write_project(root, v2)
+            await _index(source_client, root, "p")
+        return row
+
+    monkeypatch.setattr(source_client, "get_node_by_id", interleave_once)
+    response = await _get(source_client, node_id, expected_revision=1)
+
+    assert interleaved is True
+    assert response.status_code == 409, response.text
+    assert response.headers["cache-control"] == "no-store"
+    error = response.json()["error"]
+    assert error["code"] == "revision_conflict"
+    assert error["retryable"] is True
+    assert error["revision"] == 2
+    assert "return 2" not in response.text
+
+
+async def test_concurrent_removal_and_multibyte_prefix_are_coherent(
+    source_client: Neo4jClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Concurrent symbol removal and mid-UTF-8 byte shifts must not mix or raise 500."""
+    root = tmp_path / "proj"
+    v1 = b"def f():\n    pass\n"  # [0, 17)
+    v2_multibyte = "# 🚀🚀🚀🚀\ndef f():\n    return 2\n".encode()
+    # Confirm v1's end_byte=17 would land inside the 4th 4-byte rocket (bytes 14..18).
+    assert len("# 🚀🚀🚀🚀\n".encode()) == 19
+    _write_project(root, v1)
+    await _index(source_client, root, "p")
+
+    node_id = "p::spans.py::f"
+    original_get_node = source_client.get_node_by_id
+    step = 0
+
+    async def interleave_multibyte(target_id: str) -> dict[str, Any] | None:
+        nonlocal step
+        row = await original_get_node(target_id)
+        if step == 0 and target_id == node_id:
+            step = 1
+            monkeypatch.setattr(source_client, "get_node_by_id", original_get_node)
+            _write_project(root, v2_multibyte)
+            await _index(source_client, root, "p")
+        return row
+
+    monkeypatch.setattr(source_client, "get_node_by_id", interleave_multibyte)
+    mb_resp = await _get(source_client, node_id)
+
+    assert step == 1
+    assert mb_resp.status_code == 200, mb_resp.text
+    mb_body = mb_resp.json()
+    assert mb_body["revision"] == 2
+    assert mb_body["content_hash"] == hashlib.sha256(v2_multibyte).hexdigest()
+    assert mb_body["definition"]["start_byte"] == 19
+    assert mb_body["definition"]["end_byte"] == 40
+    assert mb_body["text"] == "def f():\n    return 2"
+
+    # Now exercise concurrent removal of the symbol while reading.
+    removed = False
+
+    async def interleave_removal(target_id: str) -> dict[str, Any] | None:
+        nonlocal removed
+        row = await original_get_node(target_id)
+        if not removed and target_id == node_id:
+            removed = True
+            monkeypatch.setattr(source_client, "get_node_by_id", original_get_node)
+            _write_project(root, b"x = 1\n")
+            await _index(source_client, root, "p")
+        return row
+
+    monkeypatch.setattr(source_client, "get_node_by_id", interleave_removal)
+    del_resp = await _get(source_client, node_id)
+
+    assert removed is True
+    assert del_resp.status_code == 404, del_resp.text
+    assert del_resp.headers["cache-control"] == "no-store"
+    assert del_resp.json()["error"]["code"] == "not_found"
+
+
+async def test_repeated_concurrent_commits_stop_at_retry_bound(
+    source_client: Neo4jClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sustained commits return retryable 409 after MAX_CONSISTENCY_ATTEMPTS."""
+    from graph_db.source_service import MAX_CONSISTENCY_ATTEMPTS
+
+    root = tmp_path / "proj"
+    _write_project(root, b"def f():\n    return 0\n")
+    await _index(source_client, root, "p")
+
+    node_id = "p::spans.py::f"
+    original_get_node = source_client.get_node_by_id
+    attempts = 0
+
+    async def keep_changing(target_id: str) -> dict[str, Any] | None:
+        nonlocal attempts
+        row = await original_get_node(target_id)
+        if target_id == node_id:
+            attempts += 1
+            _write_project(root, f"def f():\n    return {attempts}\n".encode())
+            await _index(source_client, root, "p")
+        return row
+
+    monkeypatch.setattr(source_client, "get_node_by_id", keep_changing)
+    response = await _get(source_client, node_id)
+
+    assert attempts == MAX_CONSISTENCY_ATTEMPTS
+    assert response.status_code == 409, response.text
+    assert response.headers["cache-control"] == "no-store"
+    error = response.json()["error"]
+    assert error["code"] == "revision_conflict"
+    assert error["retryable"] is True
+    assert error["revision"] == 1 + MAX_CONSISTENCY_ATTEMPTS
+    assert "return " not in response.text
+
+
+async def test_stale_disk_bytes_caught_by_concurrent_reindex_retry(
+    source_client: Neo4jClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stale disk bytes without reindex give 409 stale_source; concurrent reindex retries cleanly."""
+    root = tmp_path / "proj"
+    v1 = b"def f():\n    return 1\n"
+    v2 = b"# inserted\ndef f():\n    return 2\n"
+    _write_project(root, v1)
+    await _index(source_client, root, "p")
+
+    node_id = "p::spans.py::f"
+    # Modify disk without reindexing -> genuine 409 stale_source
+    _write_project(root, v2)
+    stale = await _get(source_client, node_id)
+    assert stale.status_code == 409, stale.text
+    assert stale.json()["error"]["code"] == "stale_source"
+
+    # With disk already stale (v2) while DB is at rev 1, if a concurrent reindex
+    # commits rev 2 while reading the file, the torn stale_source is discarded
+    # and the retry returns the coherent rev 2 excerpt.
+    from graph_db import source_service
+
+    original_read_file = source_service._read_indexed_file
+    interleaved = False
+
+    async def reindex_during_disk_read(
+        root_raw: str, relative_path: str, node_id: str
+    ) -> bytes:
+        nonlocal interleaved
+        data = await original_read_file(root_raw, relative_path, node_id)
+        if not interleaved and node_id == "p::spans.py::f":
+            interleaved = True
+            monkeypatch.setattr(source_service, "_read_indexed_file", original_read_file)
+            await _index(source_client, root, "p")
+        return data
+
+    monkeypatch.setattr(source_service, "_read_indexed_file", reindex_during_disk_read)
+    recovered = await _get(source_client, node_id)
+
+    assert interleaved is True
+    assert recovered.status_code == 200, recovered.text
+    assert recovered.json()["revision"] == 2
+    assert recovered.json()["text"] == "def f():\n    return 2"

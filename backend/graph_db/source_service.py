@@ -22,6 +22,7 @@ logger = get_logger("graph_db.source")
 MAX_CONTEXT_LINES = 20
 MAX_FILE_BYTES = 1_048_576
 MAX_EXCERPT_BYTES = 65_536
+MAX_CONSISTENCY_ATTEMPTS = 5
 
 _SUPPORTED_LABELS = frozenset({"Module", "Class", "Function", "Variable"})
 _RANGE_FIELDS = (
@@ -83,6 +84,15 @@ class SourceExcerptResponse(BaseModel):
     selection_end: int = Field(description="Exclusive UTF-8 byte offset of the symbol in text")
 
 
+class _RevisionMovedError(Exception):
+    """Internal signal that a project commit landed during a source read."""
+
+    def __init__(self, project_id: str, current_revision: int) -> None:
+        self.project_id = project_id
+        self.current_revision = current_revision
+        super().__init__(project_id)
+
+
 async def read_source(
     client: Neo4jClient,
     node_id: str,
@@ -91,26 +101,63 @@ async def read_source(
     expected_revision: int | None = None,
 ) -> SourceExcerptResponse:
     """Return the symbol's source, or raise SourceError."""
+    last_project_id: str | None = None
+    last_revision = 0
+    for _attempt in range(MAX_CONSISTENCY_ATTEMPTS):
+        try:
+            return await _read_source_once(
+                client,
+                node_id,
+                context_lines=context_lines,
+                expected_revision=expected_revision,
+            )
+        except _RevisionMovedError as exc:
+            last_project_id = exc.project_id
+            last_revision = exc.current_revision
+            if expected_revision is not None:
+                _refuse(
+                    409,
+                    "revision_conflict",
+                    "Project revision does not match the request",
+                    node_id=node_id,
+                    project=last_project_id,
+                    revision=last_revision,
+                    retryable=True,
+                )
+            continue
+
+    _refuse(
+        409,
+        "revision_conflict",
+        (
+            f"Project '{last_project_id}' changed during each of "
+            f"{MAX_CONSISTENCY_ATTEMPTS} source reads; retry the request"
+        ),
+        node_id=node_id,
+        project=last_project_id,
+        revision=last_revision,
+        retryable=True,
+    )
+
+
+async def _raise_if_revision_moved(
+    client: Neo4jClient, project_id: str, expected: int
+) -> None:
+    current = await client.get_project_revision(project_id)
+    if current != expected:
+        raise _RevisionMovedError(project_id, current)
+
+
+async def _read_source_metadata(
+    client: Neo4jClient,
+    node_id: str,
+    project: dict[str, Any],
+    project_id: str,
+    revision: int,
+) -> tuple[SourceRangeModel, str, str, str]:
     node = await client.get_node_by_id(node_id)
     if node is None:
         _refuse(404, "not_found", "Symbol is not in the index", node_id=node_id)
-
-    project = await _project_for(client, node_id)
-    if project is None:
-        _refuse(404, "not_found", "Symbol is not in the index", node_id=node_id)
-
-    project_id = str(project["id"])
-    revision = int(project["revision"])
-    if expected_revision is not None and expected_revision != revision:
-        _refuse(
-            409,
-            "revision_conflict",
-            "Project revision does not match the request",
-            node_id=node_id,
-            project=project_id,
-            revision=revision,
-            retryable=True,
-        )
 
     labels = set(node.get("labels") or [])
     if not labels & _SUPPORTED_LABELS:
@@ -154,56 +201,97 @@ async def read_source(
     root_raw = project.get("root_path")
     if not isinstance(root_raw, str) or not root_raw:
         _refuse(404, "unavailable", "Indexed file is not available", node_id=node_id)
+    return stored, relative_path, content_hash, root_raw
 
-    data = await _read_indexed_file(root_raw, relative_path, node_id)
-    digest = hashlib.sha256(data).hexdigest()
-    if digest != content_hash:
-        _refuse(
-            409,
-            "stale_source",
-            "File changed since it was indexed",
-            node_id=node_id,
-            project=project_id,
-            relative_path=relative_path,
-            revision=revision,
-            retryable=True,
-        )
+
+async def _read_source_once(
+    client: Neo4jClient,
+    node_id: str,
+    *,
+    context_lines: int,
+    expected_revision: int | None,
+) -> SourceExcerptResponse:
+    """Read one consistent revision's metadata and bytes, or raise _RevisionMovedError."""
+    async with client.graph_read():
+        project = await _project_for(client, node_id)
+        if project is None:
+            _refuse(404, "not_found", "Symbol is not in the index", node_id=node_id)
+
+        project_id = str(project["id"])
+        revision = int(project["revision"])
+        if expected_revision is not None and expected_revision != revision:
+            _refuse(
+                409,
+                "revision_conflict",
+                "Project revision does not match the request",
+                node_id=node_id,
+                project=project_id,
+                revision=revision,
+                retryable=True,
+            )
+
+        try:
+            stored, relative_path, content_hash, root_raw = await _read_source_metadata(
+                client, node_id, project, project_id, revision
+            )
+        except SourceError:
+            await _raise_if_revision_moved(client, project_id, revision)
+            raise
 
     try:
-        data.decode("utf-8")
-    except UnicodeDecodeError:
-        _refuse(
-            422,
-            "unsupported",
-            "Source encoding is not supported",
-            node_id=node_id,
-        )
+        data = await _read_indexed_file(root_raw, relative_path, node_id)
+        digest = hashlib.sha256(data).hexdigest()
+        if digest != content_hash:
+            _refuse(
+                409,
+                "stale_source",
+                "File changed since it was indexed",
+                node_id=node_id,
+                project=project_id,
+                relative_path=relative_path,
+                revision=revision,
+                retryable=True,
+            )
 
-    start_byte = stored.start_byte
-    end_byte = stored.end_byte
-    if not 0 <= start_byte <= end_byte <= len(data):
-        _refuse(
-            422,
-            "unsupported",
-            "Stored source range does not match the file",
-            node_id=node_id,
-        )
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            _refuse(
+                422,
+                "unsupported",
+                "Source encoding is not supported",
+                node_id=node_id,
+            )
 
-    excerpt_start, excerpt_end = _fit_excerpt(
-        data, start_byte, end_byte, context_lines, node_id
-    )
-    text = data[excerpt_start:excerpt_end].decode("utf-8")
-    current = await client.get_project_revision(project_id)
-    if current != revision:
-        _refuse(
-            409,
-            "revision_conflict",
-            "Project revision changed while reading source",
-            node_id=node_id,
-            project=project_id,
-            revision=current,
-            retryable=True,
+        start_byte = stored.start_byte
+        end_byte = stored.end_byte
+        if not 0 <= start_byte <= end_byte <= len(data):
+            _refuse(
+                422,
+                "unsupported",
+                "Stored source range does not match the file",
+                node_id=node_id,
+            )
+
+        excerpt_start, excerpt_end = _fit_excerpt(
+            data, start_byte, end_byte, context_lines, node_id
         )
+        try:
+            data[start_byte:end_byte].decode("utf-8")
+            text = data[excerpt_start:excerpt_end].decode("utf-8")
+        except UnicodeDecodeError:
+            _refuse(
+                422,
+                "unsupported",
+                "Stored source range does not match the file",
+                node_id=node_id,
+            )
+        excerpt = _range_at(data, excerpt_start, excerpt_end)
+    except SourceError:
+        await _raise_if_revision_moved(client, project_id, revision)
+        raise
+
+    await _raise_if_revision_moved(client, project_id, revision)
 
     logger.info(
         "source_excerpt",
@@ -220,7 +308,7 @@ async def read_source(
         language="python",
         content_hash=digest,
         definition=stored,
-        excerpt=_range_at(data, excerpt_start, excerpt_end),
+        excerpt=excerpt,
         text=text,
         selection_start=start_byte - excerpt_start,
         selection_end=end_byte - excerpt_start,
