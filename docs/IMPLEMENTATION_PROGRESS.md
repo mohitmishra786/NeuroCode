@@ -767,7 +767,7 @@ Blocked / Deferred (with justification).
 ## Phase 5 remediation — Impact correctness (review of `a89d414`)
 
 - **Priority:** P0 (blocking Phase 6)
-- **Status:** In progress
+- **Status:** Verified
 - **Preflight (test-only, `749fa92`):** disposable Neo4j fixtures no longer
   share the fixed name `neurocode-it`. Each fixture uses a unique container
   name, a Docker-assigned loopback Bolt port, and the returned container ID
@@ -905,6 +905,37 @@ Blocked / Deferred (with justification).
     saw `Cache-Control: no-store`, refreshed `label = "refreshed"` after the
     file committed, and cleared the excerpt when the symbol was removed.
     The earlier impact checks in that run also passed.
-- **Next milestone:** Phase 6 step 8 — final verification.
+- **Step 8 — final verification:** Verified at `2e854c8`.
+  - **Mypy, before the full suite:** `tests/test_source_api.py` typed the
+    query helper as `**params: object`. `mypy` rejected that map for httpx.
+    `2e854c8` types the parameters as `int` (`context_lines` and
+    `expected_revision`). `pytest tests/test_source_api.py` covers that
+    helper; those 13 tests are inside the full run below.
+  - **Backend:** `ruff check .` exit 0. `mypy .` exit 0, 64 source files.
+    `pytest -v -rs` exit 0, **239 passed**, 0 failed, 0 skipped, 76.43s.
+    One warning: Starlette deprecates `httpx` through `starlette.testclient`.
+    This run did not retry a Docker port publish.
+  - **Frontend:** `npm ci` exit 0 (307 packages added, 308 audited, 0
+    vulnerabilities). `fsevents@2.3.3` had its install script blocked by
+    allowScripts. `npm run lint` exit 0. `npm run type-check` exit 0.
+    `npm run test -- --run` exit 0, **18 files, 178 passed**, 2.13s.
+    `npm run build` exit 0, 500 modules, built in 363ms.
+  - **Browser:** `npm run test:e2e` exit 0 in 30.67s. `e2e/live-graph.mjs`
+    **16/16**. `e2e/impact-analysis.mjs` **17/17**, including the source
+    excerpt, the settled viewport, the impact result,
+    `Cache-Control: no-store`, refresh after commit, and symbol removal.
+    Node printed `DEP0190` for the existing `shell: true` spawn. The script
+    still exited 0.
+  - **Phase 4 live script:** `scripts/verify_phase4_live.py` exit 0 in
+    16.19s. Revisions advanced 1 through 6, and the watcher resumed after
+    restart. `PHASE 4 LIVE VERIFICATION: ALL CHECKS PASSED`.
+  - **Git:** `git diff --check` exit 0. `git diff --check origin/main...HEAD`
+    exit 0. At `2e854c8` the branch was **45** commits ahead of
+    `origin/main`. `docs/PHASE_5_PROMPT.md` and `docs/PHASE_6_PROMPT.md`
+    stay untracked.
+- **Phase 7:** Not started. The repository does not contain a Phase 7
+  specification.
+- **Next milestone:** None defined in this repository. Phase 6 source
+  navigation is verified on the checks above.
 
 ---

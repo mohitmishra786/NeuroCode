@@ -115,3 +115,7 @@ tests unless reached as transitive callers of a `test_*` function.
    not modeled.
 5. **Heuristic test matching:** Custom test runner patterns outside Python's
    `test_*` / `*_test.py` / `tests/` conventions are not matched.
+6. **Source text:** Impact responses name symbols and paths. They do not
+   include file text. The explorer loads a bounded excerpt with
+   `GET /graph/source/{node_id:path}`. A file that changed since indexing
+   returns a stale state instead of highlighting the stored coordinates.

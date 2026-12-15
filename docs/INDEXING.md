@@ -132,6 +132,11 @@ symbol. That edge is part of the saved graph, including when a variable
 is also linked with `DEFINES`, so an equivalent reindex does not treat
 it as drift.
 
+`GET /graph/source/{node_id:path}` reads that project-relative path from
+the indexed project root. The content hash and the excerpt are taken from
+the same read. A missing range stays unsupported until this reindex. The
+response does not include the absolute path.
+
 ## Migration
 
 Databases from earlier versions (no `content_hash`, unscoped IDs) are
