@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Source ranges:** classes, functions, methods, nested functions,
+  variables, and modules store the owning module, a project-relative
+  path, and an exclusive UTF-8 byte span. Decorators are inside the
+  span. `line_number` stays on the `class` or `def` line. Packages have
+  no span. Reindexing unchanged bytes fills ranges missing from an older
+  index and does not bump the revision or touch another project.
 - **Phase 5 — Change Impact Analysis:**
   - Reusable bounded traversal service (`backend/graph_db/impact_service.py`)
     with revision bracketing (`Neo4jClient.graph_read_checked()`) so a

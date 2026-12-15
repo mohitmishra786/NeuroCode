@@ -183,6 +183,10 @@ class VariableInfo:
     scope: str = "module"  # module, class, function
     is_constant: bool = False
     location: SourceLocation | None = None
+    module_id: str = ""
+    relative_path: str = ""
+    # Stored span. None means ``location`` (decorators are not a separate span).
+    span: SourceLocation | None = None
 
     @property
     def as_dict(self) -> dict[str, Any]:
@@ -228,6 +232,10 @@ class FunctionInfo:
     is_property: bool = False
     complexity: int = 1  # Cyclomatic complexity
     location: SourceLocation | None = None
+    module_id: str = ""
+    relative_path: str = ""
+    # Decorated definitions store the outer span here. ``location`` stays on `def`.
+    span: SourceLocation | None = None
     hash: str = ""  # Merkle symbol hash (persisted on the graph node)
     variables: list[VariableInfo] = field(default_factory=list)
     # Raw call names as they appear in source (pre-resolution)
@@ -284,6 +292,10 @@ class ClassInfo:
     instance_variables: list[VariableInfo] = field(default_factory=list)
     nested_classes: list["ClassInfo"] = field(default_factory=list)
     location: SourceLocation | None = None
+    module_id: str = ""
+    relative_path: str = ""
+    # Decorated classes store the outer span here. ``location`` stays on `class`.
+    span: SourceLocation | None = None
     hash: str = ""  # Merkle symbol hash (persisted on the graph node)
     # Resolved base class IDs (set during linking)
     resolved_bases: list[str] = field(default_factory=list)
@@ -374,6 +386,8 @@ class ModuleInfo:
     lines_of_code: int = 0
     hash: str = ""  # Merkle tree hash
     content_hash: str = ""  # SHA-256 of the raw file bytes (persistent baseline)
+    relative_path: str = ""  # Project-relative POSIX path
+    location: SourceLocation | None = None  # Whole-file span; packages have none
     # Dotted import targets declared by this module (both resolved and
     # unresolved), persisted for reverse importer discovery: when a new
     # module or symbol becomes available, its importers are found even

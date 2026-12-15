@@ -637,7 +637,8 @@ class ProjectParser(LoggerMixin):
         content = file_path.read_bytes()
         tree = self.parser.parse(content)
 
-        file_id = self._scoped_id(self._get_relative_path(file_path))
+        relative_path = self._get_relative_path(file_path)
+        file_id = self._scoped_id(relative_path)
         module_name, package = self._path_to_module_name(file_path)
 
         module = ModuleInfo(
@@ -647,6 +648,8 @@ class ProjectParser(LoggerMixin):
             package=package,
             lines_of_code=content.count(b"\n") + 1,
             content_hash=hashlib.sha256(content).hexdigest(),
+            relative_path=relative_path,
+            location=self._get_location(tree.root_node),
         )
         module.docstring = self._extract_docstring(tree.root_node, content)
 
@@ -816,6 +819,7 @@ class ProjectParser(LoggerMixin):
                     self._process_definition(
                         target, content, module,
                         class_stack, func_stack, scope_path, decorators,
+                        span_node=child,
                     )
             elif ctype in ("function_definition", "class_definition"):
                 self._process_definition(
@@ -910,6 +914,7 @@ class ProjectParser(LoggerMixin):
         func_stack: list[FunctionInfo],
         scope_path: list[str],
         decorators: list[DecoratorInfo],
+        span_node: Node | None = None,
     ) -> None:
         """Process a function or class definition in the current scope."""
         if node.type == "function_definition":
@@ -919,6 +924,8 @@ class ProjectParser(LoggerMixin):
                 is_method=bool(class_stack) and not func_stack,
                 decorators=decorators,
             )
+            if span_node is not None:
+                func.span = self._get_location(span_node)
             # Innermost scope wins: a def inside a function body is a nested
             # function even when that function is a method.
             if func_stack:
@@ -939,6 +946,8 @@ class ProjectParser(LoggerMixin):
 
         elif node.type == "class_definition":
             cls = self._build_class(node, content, module, scope_path, decorators)
+            if span_node is not None:
+                cls.span = self._get_location(span_node)
             if class_stack:
                 class_stack[-1].nested_classes.append(cls)
             else:
@@ -1050,6 +1059,8 @@ class ProjectParser(LoggerMixin):
             is_staticmethod=is_staticmethod,
             is_property=is_property,
             location=self._get_location(node),
+            module_id=module.id,
+            relative_path=module.relative_path,
             complexity=self._calculate_complexity(body_node) if body_node else 1,
             body_hash=body_hash,
         )
@@ -1158,6 +1169,8 @@ class ProjectParser(LoggerMixin):
             decorators=decorators,
             is_abstract=is_abstract,
             location=self._get_location(node),
+            module_id=module.id,
+            relative_path=module.relative_path,
         )
 
         body_node = node.child_by_field_name("body")
@@ -1191,6 +1204,8 @@ class ProjectParser(LoggerMixin):
             initial_value=initial_value,
             is_constant=name.isupper(),
             location=self._get_location(node),
+            module_id=module.id,
+            relative_path=module.relative_path,
         )
 
     def _extract_block_docstring(self, block: Node, content: bytes) -> str | None:

@@ -23,6 +23,7 @@ from parser.models import (
     PackageInfo,
     ProjectInfo,
     Relationship,
+    SourceLocation,
     VariableInfo,
 )
 from utils.config import get_settings
@@ -36,6 +37,44 @@ _allowed_relationship_types = {
 _MAX_RETRY_ATTEMPTS = 3
 _INITIAL_RETRY_DELAY = 0.1
 _MAX_ANCESTOR_DEPTH = 100
+
+
+def _span_params(
+    span: SourceLocation | None,
+    *,
+    module_id: str,
+    relative_path: str,
+) -> dict[str, Any]:
+    """Persisted range. A missing span stays null instead of being guessed."""
+    if span is None:
+        return {
+            "module_id": module_id or None,
+            "relative_path": relative_path or None,
+            "start_line": None,
+            "start_column": None,
+            "end_line": None,
+            "end_column": None,
+            "start_byte": None,
+            "end_byte": None,
+        }
+    return {
+        "module_id": module_id or None,
+        "relative_path": relative_path or None,
+        "start_line": span.line,
+        "start_column": span.column,
+        "end_line": span.end_line,
+        "end_column": span.end_column,
+        "start_byte": span.start_byte,
+        "end_byte": span.end_byte,
+    }
+
+
+def _symbol_span(
+    location: SourceLocation | None,
+    span: SourceLocation | None,
+) -> SourceLocation | None:
+    """Decorators widen ``span``. Otherwise the definition location is stored."""
+    return span if span is not None else location
 
 
 class StaleReadError(Exception):
@@ -1004,7 +1043,15 @@ class Neo4jClient(LoggerMixin):
             m.declared_imports = $declared_imports,
             m.lines_of_code = $lines_of_code,
             m.docstring = $docstring,
-            m.last_modified = datetime()
+            m.last_modified = datetime(),
+            m.module_id = $module_id,
+            m.relative_path = $relative_path,
+            m.start_line = $start_line,
+            m.start_column = $start_column,
+            m.end_line = $end_line,
+            m.end_column = $end_column,
+            m.start_byte = $start_byte,
+            m.end_byte = $end_byte
         RETURN m.id as id
         """
         params = {
@@ -1018,6 +1065,11 @@ class Neo4jClient(LoggerMixin):
             "declared_imports": module.declared_imports,
             "lines_of_code": module.lines_of_code,
             "docstring": module.docstring,
+            **_span_params(
+                module.location,
+                module_id=module.id,
+                relative_path=module.relative_path,
+            ),
         }
         result = await self.execute_query(query, params)
         return result[0]["id"] if result else str(module.id)
@@ -1042,7 +1094,15 @@ class Neo4jClient(LoggerMixin):
             c.is_abstract = $is_abstract,
             c.bases = $bases,
             c.line_number = $line_number,
-            c.docstring = $docstring
+            c.docstring = $docstring,
+            c.module_id = $module_id,
+            c.relative_path = $relative_path,
+            c.start_line = $start_line,
+            c.start_column = $start_column,
+            c.end_line = $end_line,
+            c.end_column = $end_column,
+            c.start_byte = $start_byte,
+            c.end_byte = $end_byte
         MERGE (parent)-[:CONTAINS]->(c)
         RETURN c.id as id
         """
@@ -1056,6 +1116,11 @@ class Neo4jClient(LoggerMixin):
             "bases": json.dumps(cls.bases),
             "line_number": cls.location.line if cls.location else None,
             "docstring": cls.docstring,
+            **_span_params(
+                _symbol_span(cls.location, cls.span),
+                module_id=cls.module_id,
+                relative_path=cls.relative_path,
+            ),
         }
         result = await self.execute_query(query, params)
         return result[0]["id"] if result else str(cls.id)
@@ -1087,7 +1152,15 @@ class Neo4jClient(LoggerMixin):
             f.return_type = $return_type,
             f.complexity = $complexity,
             f.line_number = $line_number,
-            f.docstring = $docstring
+            f.docstring = $docstring,
+            f.module_id = $module_id,
+            f.relative_path = $relative_path,
+            f.start_line = $start_line,
+            f.start_column = $start_column,
+            f.end_line = $end_line,
+            f.end_column = $end_column,
+            f.start_byte = $start_byte,
+            f.end_byte = $end_byte
         MERGE (parent)-[:CONTAINS]->(f)
         RETURN f.id as id
         """
@@ -1108,6 +1181,11 @@ class Neo4jClient(LoggerMixin):
             "complexity": func.complexity,
             "line_number": func.location.line if func.location else None,
             "docstring": func.docstring,
+            **_span_params(
+                _symbol_span(func.location, func.span),
+                module_id=func.module_id,
+                relative_path=func.relative_path,
+            ),
         }
         result = await self.execute_query(query, params)
         return result[0]["id"] if result else str(func.id)
@@ -1131,7 +1209,15 @@ class Neo4jClient(LoggerMixin):
             v.type_hint = $type_hint,
             v.initial_value = $initial_value,
             v.is_constant = $is_constant,
-            v.line_number = $line_number
+            v.line_number = $line_number,
+            v.module_id = $module_id,
+            v.relative_path = $relative_path,
+            v.start_line = $start_line,
+            v.start_column = $start_column,
+            v.end_line = $end_line,
+            v.end_column = $end_column,
+            v.start_byte = $start_byte,
+            v.end_byte = $end_byte
         MERGE (parent)-[:CONTAINS]->(v)
         RETURN v.id as id
         """
@@ -1144,6 +1230,11 @@ class Neo4jClient(LoggerMixin):
             "initial_value": var.initial_value,
             "is_constant": var.is_constant,
             "line_number": var.location.line if var.location else None,
+            **_span_params(
+                var.location,
+                module_id=var.module_id,
+                relative_path=var.relative_path,
+            ),
         }
         result = await self.execute_query(query, params)
         return result[0]["id"] if result else str(var.id)

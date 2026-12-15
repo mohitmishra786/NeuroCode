@@ -125,6 +125,42 @@ def module_symbol_ids(module: ModuleInfo) -> list[str]:
     return ids
 
 
+def structural_contains_edges(
+    modules: list[ModuleInfo],
+) -> set[tuple[str, str, str]]:
+    """CONTAINS edges that node creation writes in addition to the parser list.
+
+    ``create_variable`` links a variable with CONTAINS. The parser list
+    records that same link as DEFINES. Both stay in the database. Change
+    detection has to expect the CONTAINS edge or every reindex deletes it
+    and bumps the revision.
+    """
+    edges: set[tuple[str, str, str]] = set()
+
+    def walk_function(parent_id: str, func: FunctionInfo) -> None:
+        edges.add((parent_id, func.id, "CONTAINS"))
+        for nested in func.nested_functions:
+            walk_function(func.id, nested)
+
+    def walk_class(parent_id: str, cls: ClassInfo) -> None:
+        edges.add((parent_id, cls.id, "CONTAINS"))
+        for method in cls.methods:
+            walk_function(cls.id, method)
+        for var in cls.all_variables:
+            edges.add((cls.id, var.id, "CONTAINS"))
+        for nested in cls.nested_classes:
+            walk_class(cls.id, nested)
+
+    for module in modules:
+        for cls in module.classes:
+            walk_class(module.id, cls)
+        for func in module.functions:
+            walk_function(module.id, func)
+        for var in module.variables:
+            edges.add((module.id, var.id, "CONTAINS"))
+    return edges
+
+
 async def store_project_index(
     client: Neo4jClient,
     project: ProjectInfo,
@@ -171,7 +207,7 @@ async def store_project_index(
     new_edges = {
         (r.source_id, r.target_id, r.relationship_type.value.upper())
         for r in relationships
-    }
+    } | structural_contains_edges(modules)
 
     # --- obsolete entities, guarded by on-disk existence ----------------
     obsolete_modules = sorted(

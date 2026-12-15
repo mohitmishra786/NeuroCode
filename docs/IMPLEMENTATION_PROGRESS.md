@@ -859,6 +859,22 @@ Blocked / Deferred (with justification).
     and `websocketRevisions.test.ts` — **26 passed**.
   - Browser: `npm run test:e2e` exit 0. `e2e/live-graph.mjs` **16/16**.
     `e2e/impact-analysis.mjs` **10/10**.
-- **Next milestone:** Phase 6 step 5 — persist exact source ranges.
+- **Step 5 — exact source ranges:** Verified.
+  - **Reproduced before the fix:** `test_indexed_symbols_keep_hand_counted_ranges`
+    indexed the CRLF fixture on Neo4j 5.26 and found the module, but
+    `module_id`, `relative_path`, and every byte field were null. Only
+    `line_number` was stored for symbols.
+  - **Fix:** classes, functions, methods, nested functions, variables, and
+    modules store the owning module, a project-relative POSIX path, and an
+    exclusive UTF-8 span. Decorators are inside the span. `line_number`
+    stays on the `class` or `def` line. Packages stay null. Reindex of
+    unchanged bytes rewrites the span through the same merge. The CONTAINS
+    edge written for every symbol is part of the saved edge set, so that
+    reindex does not bump the revision. Another project is left alone.
+  - **Checks:** `ruff` and `mypy` clean on the touched modules.
+    `pytest tests/test_source_ranges.py tests/test_canonical_graph.py::TestEdges::test_edge_set_matches_expected_exactly tests/test_impact_integration.py::TestImpactIntegration::test_hand_reviewed_fixture_expectations`
+    — **5 passed** on Neo4j 5.26. The three range tests cover the
+    hand-counted spans, an incremental edit, and the old-index backfill.
+- **Next milestone:** Phase 6 step 6 — bounded local source API.
 
 ---

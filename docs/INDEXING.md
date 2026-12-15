@@ -111,6 +111,27 @@ Every update is a single transaction. A process that dies mid-update
 leaves the previous graph and revision unchanged; the next update retries
 the same work idempotently (all writes are MERGEs).
 
+## Source ranges
+
+Classes, functions, methods, nested functions, and variables store the
+owning module id, a project-relative POSIX path, and an exact span.
+Lines are 1-indexed. Columns are 0-indexed UTF-8 byte offsets on that
+line. `start_byte` and `end_byte` are 0-indexed UTF-8 offsets into the
+file bytes that were hashed; `end_byte` is exclusive. A decorated class
+or function starts at the first decorator. `line_number` stays on the
+`class` or `def` line. Modules span the whole file. Packages have no
+span and are not given a guessed one. The parser reads the file bytes
+as UTF-8; a source view of bytes that are not valid UTF-8 is unsupported.
+
+Full indexing, incremental updates, the CLI, and restart catch-up all
+write these fields through the same node merge. Re-running
+`POST /graph/parse` on unchanged file bytes fills ranges that an older
+index left empty, does not bump the revision, and does not rewrite
+another project. Node creation also stores a `CONTAINS` edge for each
+symbol. That edge is part of the saved graph, including when a variable
+is also linked with `DEFINES`, so an equivalent reindex does not treat
+it as drift.
+
 ## Migration
 
 Databases from earlier versions (no `content_hash`, unscoped IDs) are
