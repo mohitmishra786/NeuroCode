@@ -12,6 +12,8 @@ import {
     GitRelationshipChangeItem,
     GitSymbolChangeItem,
     GitSymbolChangeType,
+    GitUnresolvedChangeItem,
+    GitUnresolvedChangeType,
     IMPACT_RELATIONSHIP_TYPES,
     ImpactEdge,
     SideImpactPathItem,
@@ -45,6 +47,23 @@ function changeBadgeMeta(type: GitSymbolChangeType): {
             return { label: 'Renamed', symbol: '⇄', className: 'git-badge-renamed' };
         case 'location_changed':
             return { label: 'Line shift', symbol: '↕', className: 'git-badge-shifted' };
+    }
+}
+
+function unresolvedBadgeMeta(type: GitUnresolvedChangeType): {
+    label: string;
+    className: string;
+    sideLabel: string;
+} {
+    switch (type) {
+        case 'became_unresolved':
+            return { label: 'Became unresolved', className: 'git-badge-removed', sideLabel: 'Both' };
+        case 'newly_resolved':
+            return { label: 'Newly resolved', className: 'git-badge-added', sideLabel: 'Both' };
+        case 'added_unresolved':
+            return { label: 'Added unresolved', className: 'git-badge-modified', sideLabel: 'Target' };
+        case 'removed_unresolved':
+            return { label: 'Removed unresolved', className: 'git-badge-shifted', sideLabel: 'Base' };
     }
 }
 
@@ -231,6 +250,31 @@ export function GitComparePanel() {
         });
     }, [result, changeTypeFilter, searchFilter]);
 
+    const filteredUnresolved = useMemo<readonly GitUnresolvedChangeItem[]>(() => {
+        if (!result) return [];
+        const q = searchFilter.trim().toLowerCase();
+        return result.unresolved_changes.filter((unres) => {
+            if (
+                changeTypeFilter === 'became_unresolved' ||
+                changeTypeFilter === 'newly_resolved' ||
+                changeTypeFilter === 'added_unresolved' ||
+                changeTypeFilter === 'removed_unresolved'
+            ) {
+                if (unres.change_type !== changeTypeFilter) return false;
+            } else if (changeTypeFilter !== 'all') {
+                return false;
+            }
+            if (!q) return true;
+            return (
+                unres.source_id.toLowerCase().includes(q) ||
+                unres.reference_name.toLowerCase().includes(q) ||
+                unres.relative_path.toLowerCase().includes(q) ||
+                (unres.before_path ?? '').toLowerCase().includes(q) ||
+                (unres.after_path ?? '').toLowerCase().includes(q)
+            );
+        });
+    }, [result, changeTypeFilter, searchFilter]);
+
     if (!isOpen) return null;
 
     const totalChanges = result
@@ -242,7 +286,11 @@ export function GitComparePanel() {
           result.summary.symbols_location_changed +
           result.summary.edges_added +
           result.summary.edges_removed +
-          result.summary.edges_modified
+          result.summary.edges_modified +
+          (result.summary.unresolved_became_unresolved ?? 0) +
+          (result.summary.unresolved_newly_resolved ?? 0) +
+          (result.summary.unresolved_added_unresolved ?? 0) +
+          (result.summary.unresolved_removed_unresolved ?? 0)
         : 0;
 
     const hasMore = Boolean(
@@ -571,7 +619,12 @@ export function GitComparePanel() {
                             aria-label="Filter by change type"
                             value={changeTypeFilter}
                             onChange={(e) =>
-                                setChangeTypeFilter(e.target.value as 'all' | GitSymbolChangeType)
+                                setChangeTypeFilter(
+                                    e.target.value as
+                                        | 'all'
+                                        | GitSymbolChangeType
+                                        | GitUnresolvedChangeType,
+                                )
                             }
                         >
                             <option value="all">All changes</option>
@@ -581,6 +634,10 @@ export function GitComparePanel() {
                             <option value="moved">Moved</option>
                             <option value="renamed">Renamed</option>
                             <option value="location_changed">Line shift</option>
+                            <option value="became_unresolved">Became unresolved</option>
+                            <option value="newly_resolved">Newly resolved</option>
+                            <option value="added_unresolved">Added unresolved</option>
+                            <option value="removed_unresolved">Removed unresolved</option>
                         </select>
                         <input
                             id="git-search-filter"
@@ -758,25 +815,87 @@ export function GitComparePanel() {
 
                             {result.unresolved_changes.length > 0 && (
                                 <section className="git-section" aria-label="Unresolved reference changes">
-                                    <h3>Unresolved References ({result.total_unresolved_changes})</h3>
-                                    <ul className="git-list">
-                                        {result.unresolved_changes.map((unres, idx) => (
-                                            <li key={`${unres.source_id}-${unres.reference_name}-${idx}`} className="git-change-item">
-                                                <div className="git-change-head">
-                                                    <span className="git-kind-pill">
-                                                        {unres.change_type === 'became_unresolved'
-                                                            ? 'Became unresolved'
-                                                            : 'Newly resolved'}
-                                                    </span>
-                                                    <span className="git-kind-pill">{unres.ref_type}</span>
-                                                </div>
-                                                <div className="git-change-paths">
-                                                    {shortId(unres.source_id)} → <code>{unres.reference_name}</code>
-                                                    {unres.line_number ? ` (${unres.relative_path}:${unres.line_number})` : ''}
-                                                </div>
-                                            </li>
-                                        ))}
-                                    </ul>
+                                    <h3>
+                                        Unresolved References ({filteredUnresolved.length} /{' '}
+                                        {result.total_unresolved_changes})
+                                    </h3>
+                                    {filteredUnresolved.length === 0 ? (
+                                        <p className="git-empty-sub">
+                                            No unresolved reference changes match the active filter.
+                                        </p>
+                                    ) : (
+                                        <ul className="git-list">
+                                            {filteredUnresolved.map((unres, idx) => {
+                                                const meta = unresolvedBadgeMeta(unres.change_type);
+                                                const side: 'base' | 'target' =
+                                                    unres.side_availability === 'base'
+                                                        ? 'base'
+                                                        : 'target';
+                                                const canSwitch =
+                                                    unres.side_availability === 'both';
+                                                const displayPath =
+                                                    unres.change_type === 'removed_unresolved'
+                                                        ? unres.before_path ?? unres.relative_path
+                                                        : unres.relative_path;
+                                                const displayLine =
+                                                    unres.change_type === 'removed_unresolved'
+                                                        ? unres.before_line_number ?? unres.line_number
+                                                        : unres.line_number;
+                                                return (
+                                                    <li
+                                                        key={`${unres.change_type}-${unres.ref_type}-${unres.source_id}-${unres.reference_name}-${displayLine ?? 'na'}-${idx}`}
+                                                        className="git-change-item"
+                                                        data-unresolved-type={unres.change_type}
+                                                    >
+                                                        <div className="git-change-head">
+                                                            <span
+                                                                className={`git-badge ${meta.className}`}
+                                                            >
+                                                                {meta.label}
+                                                            </span>
+                                                            <span className="git-kind-pill">
+                                                                {unres.ref_type}
+                                                            </span>
+                                                            <span
+                                                                className="git-side-pill"
+                                                                data-side={side}
+                                                            >
+                                                                {meta.sideLabel}
+                                                            </span>
+                                                        </div>
+                                                        <div className="git-change-paths">
+                                                            <button
+                                                                type="button"
+                                                                className="git-link-btn"
+                                                                onClick={() =>
+                                                                    void openBoundSource({
+                                                                        side,
+                                                                        baseNodeId:
+                                                                            unres.before_source_id ??
+                                                                            (side === 'base'
+                                                                                ? unres.source_id
+                                                                                : null),
+                                                                        targetNodeId:
+                                                                            unres.after_source_id ??
+                                                                            (side === 'target'
+                                                                                ? unres.source_id
+                                                                                : null),
+                                                                        canSwitchSide: canSwitch,
+                                                                    })
+                                                                }
+                                                            >
+                                                                {shortId(unres.source_id)}
+                                                            </button>{' '}
+                                                            → <code>{unres.reference_name}</code>
+                                                            {displayLine
+                                                                ? ` (${displayPath}:${displayLine})`
+                                                                : ` (${displayPath})`}
+                                                        </div>
+                                                    </li>
+                                                );
+                                            })}
+                                        </ul>
+                                    )}
                                 </section>
                             )}
 

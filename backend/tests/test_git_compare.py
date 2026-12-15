@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from graph_db.git_compare import (
+    ComparisonGraphResult,
     _collect_ast_fingerprints,
     compare_snapshots,
 )
@@ -503,3 +504,264 @@ async def test_overlapping_subjects_high_outgoing_empty_and_real_traversal_cap(
         assert subj.partial is True
         assert subj.total_incoming == 1999
         assert len(subj.incoming) == 1999
+
+
+async def test_deleted_unresolved_call_is_not_reported_as_newly_resolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Removing an unresolved call must report removed_unresolved, never newly_resolved, and preserve reversal."""
+    repo = tmp_path / "repo_unres"
+    _init_temp_git_repo(repo)
+    sha1 = _commit_single_file(repo, "test_core.py", "def f():\n    return missing()\n", "c1")
+    sha2 = _commit_single_file(repo, "test_core.py", "def f():\n    return 0\n", "c2")
+
+    _allow(monkeypatch, tmp_path)
+    client = _FakeNeo4jClient({"cmp": (repo, 1)})
+    base_s, target_s = await read_two_snapshots(
+        client,  # type: ignore[arg-type]
+        project_key="cmp",
+        mode="commits",
+        base_selector=sha1,
+        target_selector=sha2,
+    )
+    diff = await compare_snapshots(base_s, target_s, mode="commits", live_revision=1)
+
+    assert diff.summary.unresolved_newly_resolved == 0
+    assert diff.summary.unresolved_became_unresolved == 0
+    assert diff.summary.unresolved_added_unresolved == 0
+    assert diff.summary.unresolved_removed_unresolved == 1
+    assert len(diff.unresolved_changes) == 1
+    u = diff.unresolved_changes[0]
+    assert u.change_type == "removed_unresolved"
+    assert u.ref_type == "call"
+    assert u.source_id == "cmp::test_core.py::f"
+    assert u.before_source_id == "cmp::test_core.py::f"
+    assert u.after_source_id is None
+    assert u.reference_name == "missing"
+    assert u.relative_path == "test_core.py"
+    assert u.before_path == "test_core.py"
+    assert u.after_path is None
+    assert u.line_number == 2
+    assert u.before_line_number == 2
+    assert u.side_availability == "base"
+
+    # Reverse direction: introducing missing() reports added_unresolved, never became_unresolved
+    rev = await compare_snapshots(target_s, base_s, mode="commits", live_revision=1)
+    assert rev.summary.unresolved_became_unresolved == 0
+    assert rev.summary.unresolved_newly_resolved == 0
+    assert rev.summary.unresolved_removed_unresolved == 0
+    assert rev.summary.unresolved_added_unresolved == 1
+    ru = rev.unresolved_changes[0]
+    assert ru.change_type == "added_unresolved"
+    assert ru.ref_type == "call"
+    assert ru.source_id == "cmp::test_core.py::f"
+    assert ru.after_source_id == "cmp::test_core.py::f"
+    assert ru.before_source_id is None
+    assert ru.relative_path == "test_core.py"
+    assert ru.line_number == 2
+    assert ru.side_availability == "target"
+
+
+async def test_unresolved_reference_transitions_matrix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify containing-function removal, real resolution + inverse, renames, aliases, repeats, line shifts, and unrelated calls."""
+    _allow(monkeypatch, tmp_path)
+
+    async def cmp_commits(
+        sub_name: str, files_a: dict[str, str], files_b: dict[str, str]
+    ) -> tuple[ComparisonGraphResult, ComparisonGraphResult]:
+        repo = tmp_path / sub_name
+        _init_temp_git_repo(repo)
+        for rel, text in files_a.items():
+            p = repo / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding="utf-8")
+        run_git(repo, ["add", "-A"])
+        run_git(repo, ["commit", "-m", "A"])
+        sha_a = run_git(repo, ["rev-parse", "HEAD"]).stdout.decode("utf-8").strip()
+
+        # Clear tracked python files and write B
+        for py in repo.rglob("*.py"):
+            py.unlink()
+        for rel, text in files_b.items():
+            p = repo / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding="utf-8")
+        run_git(repo, ["add", "-A"])
+        run_git(repo, ["commit", "-m", "B"])
+        sha_b = run_git(repo, ["rev-parse", "HEAD"]).stdout.decode("utf-8").strip()
+
+        client = _FakeNeo4jClient({"cmp": (repo, 1)})
+        snap_a, snap_b = await read_two_snapshots(
+            client,  # type: ignore[arg-type]
+            project_key="cmp",
+            mode="commits",
+            base_selector=sha_a,
+            target_selector=sha_b,
+        )
+        fwd = await compare_snapshots(snap_a, snap_b, mode="commits", live_revision=1)
+        rev = await compare_snapshots(snap_b, snap_a, mode="commits", live_revision=1)
+        return fwd, rev
+
+    # 1. Removal of the containing function
+    fwd, rev = await cmp_commits(
+        "remove_fn",
+        {"mod.py": "def f():\n    return missing()\n\ndef stay():\n    return 1\n"},
+        {"mod.py": "def stay():\n    return 1\n"},
+    )
+    assert fwd.summary.unresolved_newly_resolved == 0
+    assert fwd.summary.unresolved_removed_unresolved == 1
+    assert fwd.unresolved_changes[0].change_type == "removed_unresolved"
+    assert fwd.unresolved_changes[0].source_id == "cmp::mod.py::f"
+    assert fwd.unresolved_changes[0].line_number == 2
+    assert rev.summary.unresolved_added_unresolved == 1
+    assert rev.summary.unresolved_became_unresolved == 0
+
+    # 2. Real resolution when definition appears + inverse + line shift
+    fwd, rev = await cmp_commits(
+        "real_resolve",
+        {"mod.py": "def f():\n    return helper()\n"},
+        {"mod.py": "def helper():\n    return 1\n\ndef f():\n    # shifted\n    return helper()\n"},
+    )
+    assert fwd.summary.unresolved_newly_resolved == 1
+    assert fwd.summary.unresolved_removed_unresolved == 0
+    u = fwd.unresolved_changes[0]
+    assert u.change_type == "newly_resolved"
+    assert u.source_id == "cmp::mod.py::f"
+    assert u.reference_name == "helper"
+    assert u.before_line_number == 2
+    assert u.after_line_number == 6
+    assert u.line_number == 6
+    assert u.side_availability == "both"
+    assert rev.summary.unresolved_became_unresolved == 1
+    assert rev.summary.unresolved_added_unresolved == 0
+    assert rev.unresolved_changes[0].line_number == 2
+
+    # 3. Renamed file: removed unresolved keeps ORIGINAL base path & side; real resolution across move pairs via move_map
+    fwd, rev = await cmp_commits(
+        "renamed_file",
+        {
+            "old_mod.py": (
+                "def stay():\n    return 1\n\n"
+                "def drop_call():\n    return missing()\n\n"
+                "def resolve_me():\n    return late_def()\n"
+            )
+        },
+        {
+            "new_mod.py": (
+                "def stay():\n    return 1\n\n"
+                "def drop_call():\n    return 0\n\n"
+                "def resolve_me():\n    return late_def()\n\n"
+                "def late_def():\n    return 2\n"
+            )
+        },
+    )
+    by_type = {(u.change_type, u.reference_name): u for u in fwd.unresolved_changes}
+    assert fwd.summary.unresolved_removed_unresolved == 1
+    assert fwd.summary.unresolved_newly_resolved == 1
+    rem = by_type[("removed_unresolved", "missing")]
+    assert rem.source_id == "cmp::old_mod.py::drop_call"
+    assert rem.relative_path == "old_mod.py"
+    assert rem.before_path == "old_mod.py"
+    assert rem.line_number == 5
+    assert rem.side_availability == "base"
+    res = by_type[("newly_resolved", "late_def")]
+    assert res.source_id == "cmp::new_mod.py::resolve_me"
+    assert res.before_source_id == "cmp::old_mod.py::resolve_me"
+    assert res.before_path == "old_mod.py"
+    assert res.after_path == "new_mod.py"
+    assert res.side_availability == "both"
+    assert rev.summary.unresolved_added_unresolved == 1
+    assert rev.summary.unresolved_became_unresolved == 1
+
+    # 4. Import aliases: genuine resolution when module appears vs conflicting alias rebinding
+    fwd, rev = await cmp_commits(
+        "alias_resolve",
+        {"app.py": "from lib import helper as h\n\ndef run():\n    return h()\n"},
+        {
+            "lib.py": "def helper():\n    return 42\n",
+            "app.py": "from lib import helper as h\n\ndef run():\n    return h()\n",
+        },
+    )
+    assert fwd.summary.unresolved_newly_resolved == 2
+    assert {(u.ref_type, u.reference_name, u.change_type) for u in fwd.unresolved_changes} == {
+        ("import", "lib", "newly_resolved"),
+        ("call", "h", "newly_resolved"),
+    }
+    assert rev.summary.unresolved_became_unresolved == 2
+
+    # Conflicting alias rebind: `from missing_a import fn as h` -> `from real_b import fn as h`
+    # `h()` did NOT resolve missing_a.fn; it switched binding to real_b.fn!
+    fwd, rev = await cmp_commits(
+        "alias_rebind",
+        {"app.py": "from missing_a import fn as h\n\ndef run():\n    return h()\n"},
+        {
+            "real_b.py": "def fn():\n    return 9\n",
+            "app.py": "from real_b import fn as h\n\ndef run():\n    return h()\n",
+        },
+    )
+    assert fwd.summary.unresolved_newly_resolved == 0
+    assert fwd.summary.unresolved_removed_unresolved == 2
+    assert {(u.ref_type, u.reference_name, u.change_type) for u in fwd.unresolved_changes} == {
+        ("import", "missing_a", "removed_unresolved"),
+        ("call", "h", "removed_unresolved"),
+    }
+    assert rev.summary.unresolved_added_unresolved == 2
+    assert rev.summary.unresolved_became_unresolved == 0
+
+    # 5. Unrelated call in the same scope + repeated references + line shift
+    fwd, rev = await cmp_commits(
+        "unrelated_and_repeats",
+        {
+            "app.py": (
+                "def other():\n    return 1\n\n"
+                "def f():\n"
+                "    missing()\n"
+                "    missing()\n"
+                "    return other()\n"
+            )
+        },
+        {
+            "app.py": (
+                "def other():\n    return 1\n\n"
+                "def new_ok():\n    return 2\n\n"
+                "def f():\n"
+                "    # comment shifts remaining call\n"
+                "    missing()\n"
+                "    other()\n"
+                "    return new_ok()\n"
+            )
+        },
+    )
+    assert fwd.summary.unresolved_newly_resolved == 0
+    assert fwd.summary.unresolved_removed_unresolved == 1
+    assert len(fwd.unresolved_changes) == 1
+    assert fwd.unresolved_changes[0].change_type == "removed_unresolved"
+    assert fwd.unresolved_changes[0].reference_name == "missing"
+    assert fwd.unresolved_changes[0].line_number == 6
+    assert rev.summary.unresolved_added_unresolved == 1
+    assert rev.summary.unresolved_became_unresolved == 0
+
+    # Exact-line pairing on repeated calls: delete line 5 while line 6 stays at line 6
+    fwd2, rev2 = await cmp_commits(
+        "repeats_exact_line",
+        {
+            "app.py": (
+                "def f():\n"
+                "    missing()\n"
+                "    missing()\n"
+            )
+        },
+        {
+            "app.py": (
+                "def f():\n"
+                "    # deleted first call\n"
+                "    missing()\n"
+            )
+        },
+    )
+    assert fwd2.summary.unresolved_removed_unresolved == 1
+    assert fwd2.unresolved_changes[0].line_number == 2
+    assert rev2.summary.unresolved_added_unresolved == 1
+    assert rev2.unresolved_changes[0].line_number == 2

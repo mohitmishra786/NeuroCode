@@ -15,6 +15,7 @@ import {
     GitComparisonMode,
     GitRefsResponse,
     GitSymbolChangeType,
+    GitUnresolvedChangeType,
     IMPACT_RELATIONSHIP_TYPES,
     ImpactRelationshipType,
     IndexedProjectItem,
@@ -145,7 +146,7 @@ export interface GitCompareState {
     readonly targetSelector: string;
     readonly maxDepth: number;
     readonly relationships: readonly ImpactRelationshipType[];
-    readonly changeTypeFilter: 'all' | GitSymbolChangeType;
+    readonly changeTypeFilter: 'all' | GitSymbolChangeType | GitUnresolvedChangeType;
     readonly searchFilter: string;
     readonly result: GitCompareResponse | null;
     readonly isLoadingCompare: boolean;
@@ -165,7 +166,9 @@ export interface GitCompareState {
     readonly swapSelectors: () => void;
     readonly setMaxDepth: (depth: number) => void;
     readonly toggleRelationship: (rel: ImpactRelationshipType) => void;
-    readonly setChangeTypeFilter: (filter: 'all' | GitSymbolChangeType) => void;
+    readonly setChangeTypeFilter: (
+        filter: 'all' | GitSymbolChangeType | GitUnresolvedChangeType,
+    ) => void;
     readonly setSearchFilter: (query: string) => void;
     readonly runComparison: (options?: {
         pageOffset?: number;

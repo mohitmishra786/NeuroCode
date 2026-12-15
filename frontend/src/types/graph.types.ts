@@ -642,13 +642,64 @@ export interface GitRelationshipChangeItem {
     readonly side_availability: 'base' | 'target' | 'both';
 }
 
+export type GitUnresolvedChangeType =
+    | 'became_unresolved'
+    | 'newly_resolved'
+    | 'added_unresolved'
+    | 'removed_unresolved';
+
+export const GIT_UNRESOLVED_CHANGE_TYPES: readonly GitUnresolvedChangeType[] = [
+    'became_unresolved',
+    'newly_resolved',
+    'added_unresolved',
+    'removed_unresolved',
+] as const;
+
+export function isValidGitUnresolvedChangeType(value: unknown): value is GitUnresolvedChangeType {
+    return (
+        typeof value === 'string' &&
+        (GIT_UNRESOLVED_CHANGE_TYPES as readonly string[]).includes(value)
+    );
+}
+
 export interface GitUnresolvedChangeItem {
-    readonly change_type: 'became_unresolved' | 'newly_resolved';
+    readonly change_type: GitUnresolvedChangeType;
     readonly ref_type: 'call' | 'import';
     readonly source_id: string;
+    readonly before_source_id?: string | null;
+    readonly after_source_id?: string | null;
     readonly reference_name: string;
     readonly relative_path: string;
+    readonly before_path?: string | null;
+    readonly after_path?: string | null;
     readonly line_number?: number | null;
+    readonly before_line_number?: number | null;
+    readonly after_line_number?: number | null;
+    readonly side_availability: 'base' | 'target' | 'both';
+}
+
+export function isValidGitUnresolvedChangeItem(value: unknown): value is GitUnresolvedChangeItem {
+    if (typeof value !== 'object' || value === null) return false;
+    const item = value as Record<string, unknown>;
+    const absentableStr = (v: unknown) => v === undefined || v === null || typeof v === 'string';
+    const absentableNum = (v: unknown) => v === undefined || v === null || typeof v === 'number';
+    return (
+        isValidGitUnresolvedChangeType(item.change_type) &&
+        (item.ref_type === 'call' || item.ref_type === 'import') &&
+        typeof item.source_id === 'string' &&
+        absentableStr(item.before_source_id) &&
+        absentableStr(item.after_source_id) &&
+        typeof item.reference_name === 'string' &&
+        typeof item.relative_path === 'string' &&
+        absentableStr(item.before_path) &&
+        absentableStr(item.after_path) &&
+        absentableNum(item.line_number) &&
+        absentableNum(item.before_line_number) &&
+        absentableNum(item.after_line_number) &&
+        (item.side_availability === 'base' ||
+            item.side_availability === 'target' ||
+            item.side_availability === 'both')
+    );
 }
 
 export interface SideImpactPathItem {
@@ -696,6 +747,8 @@ export interface GitComparisonSummary {
     readonly edges_modified: number;
     readonly unresolved_became_unresolved: number;
     readonly unresolved_newly_resolved: number;
+    readonly unresolved_added_unresolved: number;
+    readonly unresolved_removed_unresolved: number;
     readonly rename_ambiguous_count: number;
     readonly impacted_base_count: number;
     readonly impacted_target_count: number;

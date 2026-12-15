@@ -156,7 +156,16 @@ full indexing, including links from unchanged importers).
   location evidence).
 - Unchanged files whose import/call resolution changed (e.g. target appeared,
   disappeared, or redirected) are reported accurately.
-- Unresolved references are tracked separately from confirmed edges.
+- Unresolved references are tracked separately from confirmed edges across four
+  explicit categories: `became_unresolved` (resolved in base, unresolved in
+  target), `newly_resolved` (unresolved in base, resolved in target),
+  `added_unresolved` (newly introduced unresolved reference with no resolved
+  base counterpart), and `removed_unresolved` (deleted or scope-removed
+  unresolved reference with no resolved target counterpart, preserving the
+  original base `source_id`, `relative_path`, and `line_number`). Resolution
+  transitions require opposite-snapshot evidence matching kind, owning scope,
+  reference name, and normalized import/self binding under confirmed move
+  mappings.
 - Results are deduplicated and deterministically sorted.
 - **Impact evaluation:**
   - `removed` symbols and `removed` edges: reverse impact evaluated in the **base**
@@ -168,12 +177,18 @@ full indexing, including links from unchanged importers).
     `MAX_TRAVERSAL_NODES = 2000`; `MAX_STEP_EDGES = 5000`; `MAX_OWNERSHIP_DEPTH = 6`;
     cycle-safe, deterministic tie-breaking, truncation flag, and naming-heuristic
     `affected_tests` without claiming tests will fail at runtime).
+  - Summary impact and affected-test counts are computed from the full
+    traversal-bounded sets (deduplicated per side, never summed across
+    overlapping subjects) before presentation pagination. When a hard traversal
+    cap prevents an exact total, `truncated` and `partial` are marked `true`.
 
 ## 7. Pagination, Bound Source Reads, and Privacy
 
 - Comparison results are bound to `(comparison_id, project, base_resolved, target_resolved)`
-  so pagination (`limit`/`offset`) and source reads never drift when a branch
-  moves or a working tree changes.
+  so pagination (`limit`/`offset` for top-level collections, `evidence_limit`/`evidence_offset`
+  for per-subject `incoming`/`outgoing`/`affected_tests` evidence) and source
+  reads never drift when a branch moves or a working tree changes. All retained
+  impact nodes on any page remain bound for `POST /graph/git/source`.
 - Source excerpts for a comparison (`POST /graph/git/source`) verify the active
   comparison snapshot, read the base blob for removed symbols, target blob/disk
   for added symbols, and requested `side` (`base` or `target`) for modified or

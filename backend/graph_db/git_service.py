@@ -219,7 +219,15 @@ def _collect_bound_ids(result: ComparisonGraphResult) -> tuple[frozenset[str], f
             target_ids.add(rel.after_target_id)
 
     for unres in result.unresolved_changes:
-        if unres.change_type == "became_unresolved":
+        if unres.before_source_id:
+            base_ids.add(unres.before_source_id)
+        if unres.after_source_id:
+            target_ids.add(unres.after_source_id)
+        if unres.change_type == "removed_unresolved":
+            base_ids.add(unres.source_id)
+        elif unres.change_type == "added_unresolved":
+            target_ids.add(unres.source_id)
+        elif unres.change_type == "became_unresolved":
             target_ids.add(unres.source_id)
         else:
             base_ids.add(unres.source_id)

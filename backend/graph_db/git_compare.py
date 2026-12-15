@@ -136,15 +136,30 @@ class RelationshipChangeItem(BaseModel):
     side_availability: Literal["base", "target", "both"]
 
 
-class UnresolvedReferenceChangeItem(BaseModel):
-    """Reference whose static resolution changed between snapshots."""
+UnresolvedChangeType = Literal[
+    "became_unresolved",
+    "newly_resolved",
+    "added_unresolved",
+    "removed_unresolved",
+]
 
-    change_type: Literal["became_unresolved", "newly_resolved"]
+
+class UnresolvedReferenceChangeItem(BaseModel):
+    """Reference whose static resolution or presence in unresolved sets changed."""
+
+    change_type: UnresolvedChangeType
     ref_type: Literal["call", "import"]
     source_id: str
+    before_source_id: str | None = None
+    after_source_id: str | None = None
     reference_name: str
     relative_path: str
+    before_path: str | None = None
+    after_path: str | None = None
     line_number: int | None = None
+    before_line_number: int | None = None
+    after_line_number: int | None = None
+    side_availability: Literal["base", "target", "both"] = "both"
 
 
 class SideImpactPathItem(BaseModel):
@@ -198,6 +213,8 @@ class ComparisonSummary(BaseModel):
     edges_modified: int = 0
     unresolved_became_unresolved: int = 0
     unresolved_newly_resolved: int = 0
+    unresolved_added_unresolved: int = 0
+    unresolved_removed_unresolved: int = 0
     rename_ambiguous_count: int = 0
     impacted_base_count: int = 0
     impacted_target_count: int = 0
@@ -251,6 +268,18 @@ class _ParsedSymbolRecord:
     location: LocationSpan | None
 
 
+@dataclass(frozen=True, slots=True)
+class _SnapshotReferenceRecord:
+    ref_type: Literal["call", "import"]
+    source_id: str
+    module_id: str
+    reference_name: str
+    relative_path: str
+    line_number: int | None
+    resolved_target_id: str
+    explicit_binding: str | None
+
+
 @dataclass(slots=True)
 class _ParsedSnapshotGraph:
     project_key: str
@@ -258,7 +287,7 @@ class _ParsedSnapshotGraph:
     modules: list[ModuleInfo]
     relationships: list[Relationship]
     symbols: dict[str, _ParsedSymbolRecord]
-    unresolved_refs: set[tuple[str, str, str, str, int | None]]
+    references: list[_SnapshotReferenceRecord]
     call_locations: dict[tuple[str, str], LocationSpan]
     import_locations: dict[tuple[str, str], LocationSpan]
     inherit_locations: dict[tuple[str, str], LocationSpan]
@@ -675,7 +704,7 @@ def _parse_snapshot_sync(snapshot: SnapshotData) -> _ParsedSnapshotGraph:
     call_locations: dict[tuple[str, str], LocationSpan] = {}
     import_locations: dict[tuple[str, str], LocationSpan] = {}
     inherit_locations: dict[tuple[str, str], LocationSpan] = {}
-    unresolved_refs: set[tuple[str, str, str, str, int | None]] = set()
+    references: list[_SnapshotReferenceRecord] = []
 
     for pkg in packages:
         node_records[pkg.id] = {
@@ -686,6 +715,26 @@ def _parse_snapshot_sync(snapshot: SnapshotData) -> _ParsedSnapshotGraph:
             "path": pkg.id.split("::", 1)[1] if "::" in pkg.id else pkg.name,
             "line_number": None,
         }
+
+    def iter_module_funcs(mod: ModuleInfo) -> list[tuple[FunctionInfo, ClassInfo | None]]:
+        collected: list[tuple[FunctionInfo, ClassInfo | None]] = []
+
+        def walk_fn(fn: FunctionInfo, cls: ClassInfo | None) -> None:
+            collected.append((fn, cls))
+            for nested in fn.nested_functions:
+                walk_fn(nested, cls)
+
+        def walk_cls(cls: ClassInfo) -> None:
+            for method in cls.methods:
+                walk_fn(method, cls)
+            for nested in cls.nested_classes:
+                walk_cls(nested)
+
+        for cls in mod.classes:
+            walk_cls(cls)
+        for fn in mod.functions:
+            walk_fn(fn, None)
+        return collected
 
     py_parser = _get_py_parser()
     for mod in modules:
@@ -703,23 +752,56 @@ def _parse_snapshot_sync(snapshot: SnapshotData) -> _ParsedSnapshotGraph:
             inherit_locations=inherit_locations,
         )
 
-    for ref in pp.unresolved_references:
-        src_id = ref.context_id or ""
-        rel_path = src_id.split("::", 2)[1] if "::" in src_id else ""
-        unresolved_refs.add(
-            ("call", src_id, ref.name, rel_path, ref.location.line if ref.location else None)
-        )
-    for imp_unres in pp.unresolved_imports:
-        rel_path = imp_unres.file_id.split("::", 1)[1] if "::" in imp_unres.file_id else ""
-        unresolved_refs.add(
-            (
-                "import",
-                imp_unres.file_id,
-                imp_unres.module_name,
-                rel_path,
-                imp_unres.location.line if imp_unres.location else None,
+        alias_map: dict[str, str] = {}
+        for imp in mod.imports:
+            target_mod = imp.resolved_module or imp.module_name
+            if imp.imported_names:
+                for name in imp.imported_names:
+                    if name == "*":
+                        continue
+                    alias = imp.aliases.get(name, name)
+                    alias_map[alias] = f"{target_mod}.{name}"
+            elif imp.module_name:
+                bound = imp.aliases.get(imp.module_name) or imp.module_name.split(".")[0]
+                alias_map[bound] = imp.module_name
+
+            references.append(
+                _SnapshotReferenceRecord(
+                    ref_type="import",
+                    source_id=mod.id,
+                    module_id=mod.id,
+                    reference_name=target_mod,
+                    relative_path=mod.relative_path,
+                    line_number=imp.location.line if imp.location else None,
+                    resolved_target_id=pp.qualified_to_id.get(target_mod, ""),
+                    explicit_binding=f"import:{target_mod}" if target_mod else None,
+                )
             )
-        )
+
+        for fn, parent_cls in iter_module_funcs(mod):
+            for ref in fn.references:
+                if ref.ref_type != "call":
+                    continue
+                head, sep, tail = ref.name.partition(".")
+                if head in alias_map:
+                    bound = alias_map[head]
+                    explicit_binding = f"import:{bound}.{tail}" if sep else f"import:{bound}"
+                elif head == "self" and parent_cls is not None and tail:
+                    explicit_binding = f"self:{parent_cls.qualified_name}.{tail}"
+                else:
+                    explicit_binding = None
+                references.append(
+                    _SnapshotReferenceRecord(
+                        ref_type="call",
+                        source_id=fn.id,
+                        module_id=mod.id,
+                        reference_name=ref.name,
+                        relative_path=mod.relative_path,
+                        line_number=ref.location.line if ref.location else None,
+                        resolved_target_id=ref.resolved_id or "",
+                        explicit_binding=explicit_binding,
+                    )
+                )
 
     structural_edges: set[tuple[str, str, str]] = set()
     dependency_edges: set[tuple[str, str, str]] = set()
@@ -736,7 +818,7 @@ def _parse_snapshot_sync(snapshot: SnapshotData) -> _ParsedSnapshotGraph:
         modules=modules,
         relationships=relationships,
         symbols=symbols,
-        unresolved_refs=unresolved_refs,
+        references=references,
         call_locations=call_locations,
         import_locations=import_locations,
         inherit_locations=inherit_locations,
@@ -869,6 +951,242 @@ def _to_side_items(
         )
         for item in items
     ]
+
+
+def _diff_unresolved_references(
+    base_graph: _ParsedSnapshotGraph,
+    target_graph: _ParsedSnapshotGraph,
+    move_map: dict[str, str],
+) -> list[UnresolvedReferenceChangeItem]:
+    """Compare unresolved/resolved references with opposite-snapshot evidence."""
+    base_syms = base_graph.symbols
+    target_syms = target_graph.symbols
+    mod_qname_move_map: dict[str, str] = {}
+    for b_id, t_id in move_map.items():
+        b_sym = base_syms.get(b_id)
+        t_sym = target_syms.get(t_id)
+        if b_sym is not None and t_sym is not None and b_sym.kind == "module":
+            mod_qname_move_map[b_sym.qualified_name] = t_sym.qualified_name
+
+    def norm_binding(binding: str | None, *, from_base: bool) -> str | None:
+        if binding is None or not from_base:
+            return binding
+        if binding.startswith("import:"):
+            qname = binding[7:]
+            for b_mod_q, t_mod_q in mod_qname_move_map.items():
+                if qname == b_mod_q:
+                    return f"import:{t_mod_q}"
+                if qname.startswith(f"{b_mod_q}."):
+                    return f"import:{t_mod_q}{qname[len(b_mod_q):]}"
+        elif binding.startswith("self:"):
+            qname = binding[5:]
+            for b_mod_q, t_mod_q in mod_qname_move_map.items():
+                if qname.startswith(f"{b_mod_q}."):
+                    return f"self:{t_mod_q}{qname[len(b_mod_q):]}"
+        return binding
+
+    def target_matches_import_binding(
+        resolved_id: str,
+        import_qname: str,
+        syms: dict[str, _ParsedSymbolRecord],
+        *,
+        from_base: bool,
+    ) -> bool:
+        sym = syms.get(resolved_id)
+        if sym is None:
+            return False
+        sym_qname = sym.qualified_name
+        mod_sym = syms.get(sym.module_id)
+        mod_qname = mod_sym.qualified_name if mod_sym is not None else ""
+        if from_base:
+            mapped_id = move_map.get(resolved_id, resolved_id)
+            if mapped_id in target_syms:
+                sym_qname = target_syms[mapped_id].qualified_name
+            else:
+                for b_mod_q, t_mod_q in mod_qname_move_map.items():
+                    if sym_qname == b_mod_q or sym_qname.startswith(f"{b_mod_q}."):
+                        sym_qname = f"{t_mod_q}{sym_qname[len(b_mod_q):]}"
+                        break
+            mod_qname = mod_qname_move_map.get(mod_qname, mod_qname)
+        return (
+            sym_qname == import_qname
+            or mod_qname == import_qname
+            or import_qname.startswith(f"{mod_qname}.")
+        )
+
+    def refs_compatible(
+        b_ref: _SnapshotReferenceRecord, t_ref: _SnapshotReferenceRecord
+    ) -> bool:
+        if b_ref.ref_type != t_ref.ref_type or b_ref.reference_name != t_ref.reference_name:
+            return False
+        b_bind = norm_binding(b_ref.explicit_binding, from_base=True)
+        t_bind = norm_binding(t_ref.explicit_binding, from_base=False)
+        if b_bind is not None and t_bind is not None:
+            return b_bind == t_bind
+        if b_bind is not None and b_bind.startswith("import:") and t_ref.resolved_target_id:
+            return target_matches_import_binding(
+                t_ref.resolved_target_id, b_bind[7:], target_syms, from_base=False
+            )
+        if t_bind is not None and t_bind.startswith("import:") and b_ref.resolved_target_id:
+            return target_matches_import_binding(
+                b_ref.resolved_target_id, t_bind[7:], base_syms, from_base=True
+            )
+        return True
+
+    def pair_compatible(
+        b_indices: list[int],
+        t_indices: list[int],
+        b_list: list[_SnapshotReferenceRecord],
+        t_list: list[_SnapshotReferenceRecord],
+        b_used: set[int],
+        t_used: set[int],
+    ) -> list[tuple[int, int]]:
+        pairs: list[tuple[int, int]] = []
+        for bi in b_indices:
+            if bi in b_used:
+                continue
+            b_line = b_list[bi].line_number
+            if b_line is None:
+                continue
+            for ti in t_indices:
+                if ti in t_used:
+                    continue
+                if t_list[ti].line_number == b_line and refs_compatible(b_list[bi], t_list[ti]):
+                    b_used.add(bi)
+                    t_used.add(ti)
+                    pairs.append((bi, ti))
+                    break
+        for bi in b_indices:
+            if bi in b_used:
+                continue
+            for ti in t_indices:
+                if ti in t_used:
+                    continue
+                if refs_compatible(b_list[bi], t_list[ti]):
+                    b_used.add(bi)
+                    t_used.add(ti)
+                    pairs.append((bi, ti))
+                    break
+        return pairs
+
+    def make_removed(b_ref: _SnapshotReferenceRecord) -> UnresolvedReferenceChangeItem:
+        return UnresolvedReferenceChangeItem(
+            change_type="removed_unresolved",
+            ref_type=b_ref.ref_type,
+            source_id=b_ref.source_id,
+            before_source_id=b_ref.source_id,
+            after_source_id=None,
+            reference_name=b_ref.reference_name,
+            relative_path=b_ref.relative_path,
+            before_path=b_ref.relative_path,
+            after_path=None,
+            line_number=b_ref.line_number,
+            before_line_number=b_ref.line_number,
+            after_line_number=None,
+            side_availability="base",
+        )
+
+    def make_added(t_ref: _SnapshotReferenceRecord) -> UnresolvedReferenceChangeItem:
+        return UnresolvedReferenceChangeItem(
+            change_type="added_unresolved",
+            ref_type=t_ref.ref_type,
+            source_id=t_ref.source_id,
+            before_source_id=None,
+            after_source_id=t_ref.source_id,
+            reference_name=t_ref.reference_name,
+            relative_path=t_ref.relative_path,
+            before_path=None,
+            after_path=t_ref.relative_path,
+            line_number=t_ref.line_number,
+            before_line_number=None,
+            after_line_number=t_ref.line_number,
+            side_availability="target",
+        )
+
+    def make_transition(
+        change_type: Literal["newly_resolved", "became_unresolved"],
+        b_ref: _SnapshotReferenceRecord,
+        t_ref: _SnapshotReferenceRecord,
+    ) -> UnresolvedReferenceChangeItem:
+        return UnresolvedReferenceChangeItem(
+            change_type=change_type,
+            ref_type=t_ref.ref_type,
+            source_id=t_ref.source_id,
+            before_source_id=b_ref.source_id,
+            after_source_id=t_ref.source_id,
+            reference_name=t_ref.reference_name,
+            relative_path=t_ref.relative_path,
+            before_path=b_ref.relative_path,
+            after_path=t_ref.relative_path,
+            line_number=t_ref.line_number,
+            before_line_number=b_ref.line_number,
+            after_line_number=t_ref.line_number,
+            side_availability="both",
+        )
+
+    base_refs_by_group: dict[tuple[str, str, str], list[_SnapshotReferenceRecord]] = defaultdict(list)
+    target_refs_by_group: dict[tuple[str, str, str], list[_SnapshotReferenceRecord]] = defaultdict(list)
+    unresolved_changes: list[UnresolvedReferenceChangeItem] = []
+    mapped_target_scopes = set(move_map.values())
+
+    for b_ref in base_graph.references:
+        norm_src = move_map.get(b_ref.source_id, b_ref.source_id)
+        if norm_src not in target_syms:
+            if not b_ref.resolved_target_id:
+                unresolved_changes.append(make_removed(b_ref))
+            continue
+        base_refs_by_group[(b_ref.ref_type, norm_src, b_ref.reference_name)].append(b_ref)
+
+    for t_ref in target_graph.references:
+        if t_ref.source_id not in base_syms and t_ref.source_id not in mapped_target_scopes:
+            if not t_ref.resolved_target_id:
+                unresolved_changes.append(make_added(t_ref))
+            continue
+        target_refs_by_group[(t_ref.ref_type, t_ref.source_id, t_ref.reference_name)].append(t_ref)
+
+    for group_key in sorted(set(base_refs_by_group) | set(target_refs_by_group)):
+        b_list = sorted(
+            base_refs_by_group.get(group_key, []),
+            key=lambda r: (r.line_number or 0, r.explicit_binding or ""),
+        )
+        t_list = sorted(
+            target_refs_by_group.get(group_key, []),
+            key=lambda r: (r.line_number or 0, r.explicit_binding or ""),
+        )
+        b_unres_idx = [i for i, r in enumerate(b_list) if not r.resolved_target_id]
+        b_res_idx = [i for i, r in enumerate(b_list) if r.resolved_target_id]
+        t_unres_idx = [i for i, r in enumerate(t_list) if not r.resolved_target_id]
+        t_res_idx = [i for i, r in enumerate(t_list) if r.resolved_target_id]
+
+        b_used: set[int] = set()
+        t_used: set[int] = set()
+
+        pair_compatible(b_unres_idx, t_unres_idx, b_list, t_list, b_used, t_used)
+        pair_compatible(b_res_idx, t_res_idx, b_list, t_list, b_used, t_used)
+
+        for bi, ti in pair_compatible(b_unres_idx, t_res_idx, b_list, t_list, b_used, t_used):
+            unresolved_changes.append(make_transition("newly_resolved", b_list[bi], t_list[ti]))
+        for bi, ti in pair_compatible(b_res_idx, t_unres_idx, b_list, t_list, b_used, t_used):
+            unresolved_changes.append(make_transition("became_unresolved", b_list[bi], t_list[ti]))
+
+        for bi in b_unres_idx:
+            if bi not in b_used:
+                unresolved_changes.append(make_removed(b_list[bi]))
+        for ti in t_unres_idx:
+            if ti not in t_used:
+                unresolved_changes.append(make_added(t_list[ti]))
+
+    unresolved_changes.sort(
+        key=lambda u: (
+            u.change_type,
+            u.ref_type,
+            u.source_id,
+            u.reference_name,
+            u.line_number or 0,
+            u.before_line_number or 0,
+        )
+    )
+    return unresolved_changes
 
 
 async def compare_snapshots(
@@ -1266,51 +1584,8 @@ async def compare_snapshots_with_locations(
         key=lambda e: (e.change_type, e.relationship_type, e.source_id, e.target_id)
     )
 
-    # 6. Track unresolved reference transitions (normalize moves on source_id)
-    def norm_unres(
-        items: set[tuple[str, str, str, str, int | None]], *, use_move_map: bool
-    ) -> dict[tuple[str, str, str], tuple[str, int | None]]:
-        out: dict[tuple[str, str, str], tuple[str, int | None]] = {}
-        for ref_type, src_id, name, rel_path, line in sorted(items):
-            mapped_src = move_map.get(src_id, src_id) if use_move_map else src_id
-            mapped_path = (
-                target_syms[mapped_src].relative_path
-                if mapped_src in target_syms
-                else rel_path
-            )
-            out[(ref_type, mapped_src, name)] = (mapped_path, line)
-        return out
-
-    b_unres = norm_unres(base_graph.unresolved_refs, use_move_map=True)
-    t_unres = norm_unres(target_graph.unresolved_refs, use_move_map=False)
-    unresolved_changes: list[UnresolvedReferenceChangeItem] = []
-
-    for unres_key in sorted(set(t_unres) - set(b_unres)):
-        ref_type, src_id, name = unres_key
-        rel_path, line = t_unres[unres_key]
-        unresolved_changes.append(
-            UnresolvedReferenceChangeItem(
-                change_type="became_unresolved",
-                ref_type="call" if ref_type == "call" else "import",
-                source_id=src_id,
-                reference_name=name,
-                relative_path=rel_path,
-                line_number=line,
-            )
-        )
-    for unres_key in sorted(set(b_unres) - set(t_unres)):
-        ref_type, src_id, name = unres_key
-        rel_path, line = b_unres[unres_key]
-        unresolved_changes.append(
-            UnresolvedReferenceChangeItem(
-                change_type="newly_resolved",
-                ref_type="call" if ref_type == "call" else "import",
-                source_id=src_id,
-                reference_name=name,
-                relative_path=rel_path,
-                line_number=line,
-            )
-        )
+    # 6. Track unresolved reference transitions with opposite-snapshot evidence
+    unresolved_changes = _diff_unresolved_references(base_graph, target_graph, move_map)
 
     # 7. Side-labeled reverse impact analysis using Phase 5 ImpactAnalysisService
     impact_svc = ImpactAnalysisService()
@@ -1429,6 +1704,12 @@ async def compare_snapshots_with_locations(
         ),
         unresolved_newly_resolved=sum(
             1 for u in unresolved_changes if u.change_type == "newly_resolved"
+        ),
+        unresolved_added_unresolved=sum(
+            1 for u in unresolved_changes if u.change_type == "added_unresolved"
+        ),
+        unresolved_removed_unresolved=sum(
+            1 for u in unresolved_changes if u.change_type == "removed_unresolved"
         ),
         rename_ambiguous_count=ambig_mods + ambig_syms,
         impacted_base_count=len(base_impacted_ids),

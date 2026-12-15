@@ -550,20 +550,30 @@ an indexed project, or paginate a bound `comparison_id`.
   "max_depth": 3,
   "relationships": "CALLS,IMPORTS,INHERITS",
   "limit": 100,
-  "offset": 0
+  "offset": 0,
+  "evidence_limit": 100,
+  "evidence_offset": 0
 }
 ```
-Pass `"comparison_id": "<id>"` with `"limit"` and `"offset"` to paginate an
-existing comparison snapshot without drifting when a branch advances.
+Pass `"comparison_id": "<id>"` with `"limit"`/`"offset"` to paginate top-level
+collections, or `"evidence_limit"`/`"evidence_offset"` to paginate per-subject
+`incoming`, `outgoing`, and `affected_tests` lists without re-running traversal
+or drifting when a branch advances.
 
 **Response (`GitCompareResponse`):**
 Includes `comparison_id`, `expires_in_seconds`, `project`, `mode`,
 `live_revision`, `base` & `target` (`EndpointSnapshotInfo`), `summary`
-(`ComparisonSummary` with exact totals independent of pagination),
-`symbol_changes`, `relationship_changes`, `unresolved_changes`,
-`impact_results` (each item labeled `side: "base" | "target"`), `limits`,
-`disclaimer`, `limitations`, `parent_change_policy`, pagination flags, and
-`truncated`.
+(`ComparisonSummary` with exact totals independent of pagination, including
+`unresolved_became_unresolved`, `unresolved_newly_resolved`,
+`unresolved_added_unresolved`, `unresolved_removed_unresolved`, and
+`impact_partial_base` / `impact_partial_target` / `partial`),
+`symbol_changes`, `relationship_changes`, `unresolved_changes` (categories:
+`became_unresolved`, `newly_resolved`, `added_unresolved`, `removed_unresolved`),
+`impact_results` (each item labeled `side: "base" | "target"`, with
+`total_incoming`, `total_outgoing`, `total_affected_tests`, `has_more_*`,
+`truncated`, and `partial`), `limits`, `disclaimer`, `limitations`,
+`parent_change_policy`, pagination flags (`has_more_*`,
+`has_more_impact_evidence`), `truncated`, and `partial`.
 
 ### POST /graph/git/source
 Read a bounded source excerpt bound to one side of an active `comparison_id`.

@@ -82,6 +82,8 @@ function makeCompareResponse(overrides: Partial<GitCompareResponse> = {}): GitCo
             edges_modified: 0,
             unresolved_became_unresolved: 0,
             unresolved_newly_resolved: 0,
+            unresolved_added_unresolved: 0,
+            unresolved_removed_unresolved: 0,
             rename_ambiguous_count: 0,
             impacted_base_count: 2,
             impacted_target_count: 2,

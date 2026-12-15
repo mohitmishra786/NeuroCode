@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { GitComparePanel } from '@/components/GitComparePanel';
 import { SourcePanel } from '@/components/SourcePanel';
 import { useGitCompareStore, resetGitCompareStore } from '@/stores/gitCompareStore';
@@ -78,6 +78,8 @@ function makeCompare(overrides: Partial<GitCompareResponse> = {}): GitCompareRes
             edges_modified: 0,
             unresolved_became_unresolved: 0,
             unresolved_newly_resolved: 0,
+            unresolved_added_unresolved: 0,
+            unresolved_removed_unresolved: 0,
             rename_ambiguous_count: 0,
             impacted_base_count: 1,
             impacted_target_count: 1,
@@ -360,6 +362,8 @@ describe('GitComparePanel', () => {
                     edges_modified: 0,
                     unresolved_became_unresolved: 0,
                     unresolved_newly_resolved: 0,
+                    unresolved_added_unresolved: 0,
+                    unresolved_removed_unresolved: 0,
                     rename_ambiguous_count: 0,
                     impacted_base_count: 0,
                     impacted_target_count: 0,
@@ -428,6 +432,8 @@ describe('GitComparePanel', () => {
             edges_modified: 0,
             unresolved_became_unresolved: 0,
             unresolved_newly_resolved: 0,
+            unresolved_added_unresolved: 0,
+            unresolved_removed_unresolved: 0,
             rename_ambiguous_count: 0,
             impacted_base_count: 125,
             impacted_target_count: 125,
@@ -572,5 +578,101 @@ describe('GitComparePanel', () => {
                 'def test_124()',
             );
         });
+    });
+
+    it('labels removed and added unresolved references neutrally and never displays a deleted reference as resolved', () => {
+        useGitCompareStore.setState({
+            isOpen: true,
+            projects: [{ id: 'cmp', name: 'cmp', root_path: '/tmp/cmp' }],
+            selectedProject: 'cmp',
+            refs: makeRefs(),
+            result: makeCompare({
+                summary: {
+                    symbols_added: 0,
+                    symbols_removed: 0,
+                    symbols_modified: 1,
+                    symbols_moved: 0,
+                    symbols_renamed: 0,
+                    symbols_location_changed: 0,
+                    edges_added: 0,
+                    edges_removed: 0,
+                    edges_modified: 0,
+                    unresolved_became_unresolved: 0,
+                    unresolved_newly_resolved: 0,
+                    unresolved_added_unresolved: 0,
+                    unresolved_removed_unresolved: 0,
+                    unresolved_added_unresolved: 1,
+                    unresolved_removed_unresolved: 1,
+                    rename_ambiguous_count: 0,
+                    impacted_base_count: 0,
+                    impacted_target_count: 0,
+                    affected_tests_base_count: 0,
+                    affected_tests_target_count: 0,
+                    impact_partial_base: false,
+                    impact_partial_target: false,
+                    partial: false,
+                },
+                symbol_changes: [],
+                relationship_changes: [],
+                unresolved_changes: [
+                    {
+                        change_type: 'removed_unresolved',
+                        ref_type: 'call',
+                        source_id: 'cmp::test_core.py::f',
+                        before_source_id: 'cmp::test_core.py::f',
+                        after_source_id: null,
+                        reference_name: 'missing',
+                        relative_path: 'test_core.py',
+                        before_path: 'test_core.py',
+                        after_path: null,
+                        line_number: 2,
+                        before_line_number: 2,
+                        after_line_number: null,
+                        side_availability: 'base',
+                    },
+                    {
+                        change_type: 'added_unresolved',
+                        ref_type: 'call',
+                        source_id: 'cmp::test_core.py::g',
+                        before_source_id: null,
+                        after_source_id: 'cmp::test_core.py::g',
+                        reference_name: 'new_missing',
+                        relative_path: 'test_core.py',
+                        before_path: null,
+                        after_path: 'test_core.py',
+                        line_number: 5,
+                        before_line_number: null,
+                        after_line_number: 5,
+                        side_availability: 'target',
+                    },
+                ],
+                total_symbol_changes: 0,
+                total_relationship_changes: 0,
+                total_unresolved_changes: 2,
+                total_impact_results: 0,
+                impact_results: [],
+                truncated: false,
+                partial: false,
+            }),
+        });
+
+        render(<GitComparePanel />);
+
+        const unresolvedSection = within(
+            screen.getByRole('region', { name: 'Unresolved reference changes' }),
+        );
+        expect(unresolvedSection.getByText('Unresolved References (2 / 2)')).toBeInTheDocument();
+        expect(unresolvedSection.getByText('Removed unresolved')).toBeInTheDocument();
+        expect(unresolvedSection.getByText('Added unresolved')).toBeInTheDocument();
+        expect(unresolvedSection.queryByText('Newly resolved')).not.toBeInTheDocument();
+        expect(unresolvedSection.queryByText(/fixed/i)).not.toBeInTheDocument();
+        expect(unresolvedSection.getByText(/\(test_core\.py:2\)/)).toBeInTheDocument();
+
+        fireEvent.change(screen.getByLabelText('Filter by change type'), {
+            target: { value: 'removed_unresolved' },
+        });
+        expect(unresolvedSection.getByText('Unresolved References (1 / 2)')).toBeInTheDocument();
+        expect(unresolvedSection.getByText('missing')).toBeInTheDocument();
+        expect(unresolvedSection.queryByText('new_missing')).not.toBeInTheDocument();
     });
 });
