@@ -71,9 +71,19 @@ class LocationSpan(BaseModel):
     """Normalized 1-indexed line and 0-indexed byte span (no filesystem paths)."""
 
     start_line: int
+    start_column: int = 0
     end_line: int
+    end_column: int = 0
     start_byte: int
     end_byte: int
+
+
+@dataclass(frozen=True, slots=True)
+class SnapshotSymbolLocation:
+    """Symbol relative path and exact byte span inside one snapshot side."""
+
+    relative_path: str
+    location: LocationSpan | None
 
 
 class SymbolChangeItem(BaseModel):
@@ -343,7 +353,9 @@ def _loc_span(loc: SourceLocation | None) -> LocationSpan | None:
         return None
     return LocationSpan(
         start_line=loc.line,
+        start_column=loc.column,
         end_line=loc.end_line,
+        end_column=loc.end_column,
         start_byte=loc.start_byte,
         end_byte=loc.end_byte,
     )
@@ -847,6 +859,31 @@ async def compare_snapshots(
     relationships: str | None = None,
 ) -> ComparisonGraphResult:
     """Compare two immutable snapshots canonically and evaluate side-labeled impact."""
+    result, _base_locs, _target_locs = await compare_snapshots_with_locations(
+        base_snapshot,
+        target_snapshot,
+        mode=mode,
+        live_revision=live_revision,
+        max_depth=max_depth,
+        relationships=relationships,
+    )
+    return result
+
+
+async def compare_snapshots_with_locations(
+    base_snapshot: SnapshotData,
+    target_snapshot: SnapshotData,
+    *,
+    mode: ComparisonMode,
+    live_revision: int,
+    max_depth: int = DEFAULT_IMPACT_DEPTH,
+    relationships: str | None = None,
+) -> tuple[
+    ComparisonGraphResult,
+    dict[str, SnapshotSymbolLocation],
+    dict[str, SnapshotSymbolLocation],
+]:
+    """Compare two snapshots and also return per-side symbol locations for source reads."""
     if max_depth < 1 or max_depth > MAX_DEPTH:
         raise GitCompareError(
             422,
@@ -1367,7 +1404,7 @@ async def compare_snapshots(
         affected_tests_target_count=len(target_test_ids),
     )
 
-    return ComparisonGraphResult(
+    result = ComparisonGraphResult(
         project=base_snapshot.project_key,
         mode=mode,
         live_revision=live_revision,
@@ -1382,3 +1419,12 @@ async def compare_snapshots(
         impact_results=impact_results,
         truncated=any_truncated,
     )
+    base_locs = {
+        sid: SnapshotSymbolLocation(relative_path=sym.relative_path, location=sym.location)
+        for sid, sym in base_syms.items()
+    }
+    target_locs = {
+        sid: SnapshotSymbolLocation(relative_path=sym.relative_path, location=sym.location)
+        for sid, sym in target_syms.items()
+    }
+    return result, base_locs, target_locs

@@ -16,6 +16,15 @@ from pydantic import BaseModel, Field, field_validator
 
 from api.dependencies import require_neo4j_client
 from api.path_security import validate_parse_directory
+from graph_db.git_service import (
+    GitCompareRequest,
+    GitCompareResponse,
+    GitRefsResponse,
+    GitSourceExcerptResponse,
+    GitSourceRequest,
+    get_git_comparison_service,
+)
+from graph_db.git_snapshot import GitCompareError
 from graph_db.impact_service import (
     DEFAULT_CALL_DEPTH,
     DEFAULT_IMPACT_DEPTH,
@@ -880,6 +889,48 @@ async def get_affected_tests(
     except Exception as e:
         logger.error("affected_tests_failed", node_id=node_id, error=str(e))
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/git/refs", response_model=GitRefsResponse)
+async def get_git_refs(
+    response: Response,
+    project: str = Query(..., min_length=1),
+    client: Neo4jClient = Depends(get_client),
+) -> GitRefsResponse:
+    """List local branches and HEAD state for an indexed project."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await get_git_comparison_service().get_refs(client, project)
+    except GitCompareError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail()) from None
+
+
+@router.post("/git/compare", response_model=GitCompareResponse)
+async def compare_git_snapshots(
+    request: GitCompareRequest,
+    response: Response,
+    client: Neo4jClient = Depends(get_client),
+) -> GitCompareResponse:
+    """Compare two Git snapshots or working tree for an indexed project."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await get_git_comparison_service().compare(client, request)
+    except GitCompareError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail()) from None
+
+
+@router.post("/git/source", response_model=GitSourceExcerptResponse)
+async def read_git_comparison_source(
+    request: GitSourceRequest,
+    response: Response,
+    client: Neo4jClient = Depends(get_client),
+) -> GitSourceExcerptResponse:
+    """Read a bounded source excerpt bound to one side of a Git comparison."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await get_git_comparison_service().read_bound_source(client, request)
+    except GitCompareError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail()) from None
 
 
 @router.post("/parse", response_model=ParseResponse)

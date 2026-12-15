@@ -118,6 +118,7 @@ class SnapshotFile:
     relative_path: str
     content: bytes
     content_hash: str
+    blob_oid: str | None = None
 
 
 @dataclass(slots=True)
@@ -642,8 +643,78 @@ def _read_cat_file_batch(
             relative_path=rel_path,
             content=raw,
             content_hash=digest,
+            blob_oid=expected_oid,
         )
     return files
+
+
+def read_committed_blob_sync(
+    repo_toplevel: Path,
+    repo_relative_prefix: str,
+    *,
+    commit_sha: str,
+    relative_path: str,
+    blob_oid: str | None,
+    expected_hash: str,
+    limits: SnapshotLimits,
+    deadline: float,
+) -> bytes:
+    """Read one historical blob from Git and verify its content hash."""
+    spec = blob_oid if blob_oid else f"{commit_sha}:{repo_relative_prefix}{relative_path}"
+    proc = _run_git_readonly(
+        repo_toplevel,
+        ["cat-file", "--batch"],
+        deadline=deadline,
+        stdin_bytes=(spec + "\n").encode("utf-8"),
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise GitCompareError(
+            404,
+            "object_missing",
+            "Historical Git object is missing from the repository",
+        )
+    buf = proc.stdout
+    nl = buf.find(b"\n")
+    if nl == -1:
+        raise GitCompareError(
+            404,
+            "object_missing",
+            "Historical Git object is missing from the repository",
+        )
+    parts = buf[:nl].decode("ascii", errors="replace").split(" ")
+    if len(parts) < 3 or parts[1] != "blob":
+        raise GitCompareError(
+            404,
+            "object_missing",
+            "Historical Git object is missing from the repository",
+        )
+    try:
+        size = int(parts[2])
+    except ValueError:
+        raise GitCompareError(500, "git_failed", "Invalid Git blob size") from None
+    if size > limits.max_file_bytes:
+        raise GitCompareError(
+            413,
+            "snapshot_too_large",
+            f"File '{relative_path}' exceeds the {limits.max_file_bytes}-byte limit",
+        )
+    start = nl + 1
+    if start + size > len(buf):
+        raise GitCompareError(
+            404,
+            "object_missing",
+            "Historical Git object stream was truncated",
+        )
+    raw = buf[start : start + size]
+    if hashlib.sha256(raw).hexdigest() != expected_hash:
+        raise GitCompareError(
+            409,
+            "stale_source",
+            "Historical Git blob hash does not match the comparison snapshot",
+            retryable=True,
+        )
+    return raw
 
 
 def read_committed_snapshot_sync(
