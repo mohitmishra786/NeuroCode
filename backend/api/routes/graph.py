@@ -10,7 +10,7 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Security
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, field_validator
 
@@ -35,6 +35,12 @@ from graph_db.impact_service import (
 )
 from graph_db.ingest import IncompleteIngestionError, is_package_dir, store_project_index
 from graph_db.neo4j_client import Neo4jClient
+from graph_db.source_service import (
+    MAX_CONTEXT_LINES,
+    SourceError,
+    SourceExcerptResponse,
+    read_source,
+)
 from merkle.change_detector import ChangeDetector, ChangeSet
 from merkle.hash_calculator import HashCalculator
 from parser.models import ModuleInfo, Relationship
@@ -1420,6 +1426,27 @@ def _package_chain_ids(
                     f"{project_key}::{parent.relative_to(root).as_posix()}"
                 )
     return package_ids
+
+
+@router.get("/source/{node_id:path}", response_model=SourceExcerptResponse)
+async def get_node_source(
+    node_id: str,
+    response: Response,
+    context_lines: int = Query(default=0, ge=0, le=MAX_CONTEXT_LINES),
+    expected_revision: int | None = Query(default=None, ge=0),
+    client: Neo4jClient = Depends(get_client),
+) -> SourceExcerptResponse:
+    """Return a bounded local excerpt for one indexed symbol."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await read_source(
+            client,
+            node_id,
+            context_lines=context_lines,
+            expected_revision=expected_revision,
+        )
+    except SourceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail()) from None
 
 
 @router.delete("/clear")

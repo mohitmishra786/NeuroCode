@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Local source excerpts:** `GET /graph/source/{node_id:path}` returns the
+  indexed symbol's UTF-8 span, an optional line window, and the bytes those
+  coordinates were checked against. Responses send `Cache-Control: no-store`.
+  A changed file, a revision mismatch, a symlink that leaves the project, a
+  missing range, and an unreadable or oversized file each have their own
+  status and no excerpt.
 - **Source ranges:** classes, functions, methods, nested functions,
   variables, and modules store the owning module, a project-relative
   path, and an exclusive UTF-8 byte span. Decorators are inside the

@@ -225,6 +225,79 @@ spans multiple projects, healthy projects still commit independently).
 
 ---
 
+## Source excerpts
+
+### GET /graph/source/{node_id:path}
+
+Reads one indexed symbol from the local checkout. The node id is the only
+path input. The file is resolved from the indexed project root and the
+symbol's project-relative path. Symlinks are resolved and must stay inside
+both that root and `API_ALLOWED_PARSE_PATHS`.
+
+The response is not stored in a persistent browser cache
+(`Cache-Control: no-store`). The body never includes an absolute path.
+Source text is not sent to an external service.
+
+**Query parameters:**
+
+- `context_lines` (int, optional): whole lines to add around the definition, `0..20` (default `0`)
+- `expected_revision` (int, optional): client-known project revision. A mismatch is **409** and includes no source text
+
+Lines are 1-indexed. Columns and `start_byte` / `end_byte` are UTF-8 byte
+offsets. Ends are exclusive. `selection_start` and `selection_end` are UTF-8
+byte offsets into `text`. `definition` is the stored symbol span.
+`excerpt` is the returned window, which shrinks toward the definition when
+the window would exceed the response limit. Decorators are inside the span.
+
+**Example:** `GET /graph/source/one::spans.py::café?context_lines=0`
+
+```json
+{
+  "project": "one",
+  "node_id": "one::spans.py::café",
+  "revision": 1,
+  "relative_path": "spans.py",
+  "language": "python",
+  "content_hash": "<sha256 of the file bytes>",
+  "definition": {
+    "start_line": 3,
+    "start_column": 0,
+    "end_line": 9,
+    "end_column": 18,
+    "start_byte": 31,
+    "end_byte": 130
+  },
+  "excerpt": {
+    "start_line": 3,
+    "start_column": 0,
+    "end_line": 9,
+    "end_column": 18,
+    "start_byte": 31,
+    "end_byte": 130
+  },
+  "text": "@wrap\r\ndef café(\r\n\tname: str\r\n) -> str:\r\n    def inner():\r\n        return NAME\r\n    return inner()",
+  "selection_start": 0,
+  "selection_end": 99
+}
+```
+
+| Status | `error.code` | When |
+|---|---|---|
+| 404 | `not_found` | Symbol is not in the index |
+| 404 | `unavailable` | Indexed file was moved or deleted |
+| 403 | `outside_root` | Resolved path leaves the project or the allowed roots |
+| 403 | `permission_denied` | File is not readable |
+| 409 | `revision_conflict` | `expected_revision` does not match, or the revision moved during the read. `retryable` is true and `revision` is current |
+| 409 | `stale_source` | On-disk bytes do not match the indexed content hash. `retryable` is true. No excerpt is returned |
+| 413 | `too_large` | File or definition exceeds the read limit |
+| 422 | `unsupported` | Package, missing range, or bytes that are not UTF-8 |
+
+An older index with no stored range returns **422** `unsupported`. Reindexing
+the same bytes fills the range and does not bump the revision. After a real
+edit, reindex or `POST /graph/update`, then request the source again.
+
+---
+
 ## Impact Analysis
 
 See [IMPACT_ANALYSIS.md](IMPACT_ANALYSIS.md) for static reachability

@@ -154,11 +154,15 @@ def create_app() -> FastAPI:
     async def http_exception_handler(
         request: Request, exc: HTTPException
     ) -> JSONResponse:
+        headers = None
+        if request.url.path.startswith("/graph/source/"):
+            headers = {"Cache-Control": "no-store"}
         return JSONResponse(
             status_code=exc.status_code,
             content={
                 "error": exc.detail if isinstance(exc.detail, dict) else {"message": exc.detail},
             },
+            headers=headers,
         )
 
     # Health check endpoint (with rate limiting)

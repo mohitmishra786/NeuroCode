@@ -875,6 +875,23 @@ Blocked / Deferred (with justification).
     `pytest tests/test_source_ranges.py tests/test_canonical_graph.py::TestEdges::test_edge_set_matches_expected_exactly tests/test_impact_integration.py::TestImpactIntegration::test_hand_reviewed_fixture_expectations`
     — **5 passed** on Neo4j 5.26. The three range tests cover the
     hand-counted spans, an incremental edit, and the old-index backfill.
-- **Next milestone:** Phase 6 step 6 — bounded local source API.
+- **Step 6 — bounded local source API:** Verified.
+  - **Reproduced before the fix:** `test_excerpt_matches_hand_counted_span`
+    indexed the CRLF fixture on Neo4j 5.26 and `GET /graph/source/one::spans.py::café`
+    returned **404** `{"detail":"Not Found"}`.
+  - **Fix:** the route resolves the file from the indexed project and the
+    symbol's relative path, reads those bytes once off the event loop, and
+    checks the content hash and revision against that same buffer. Symlinks
+    must stay inside the project root and the allowed parse roots. Success
+    and error responses send `Cache-Control: no-store`. Absolute paths and
+    source text are not logged.
+  - **Checks:** `ruff` and `mypy` clean on `source_service.py`, `api/routes/graph.py`,
+    and `api/main.py`. `pytest tests/test_source_api.py` — **13 passed** on
+    Neo4j 5.26. The tests cover the hand-counted span, a slashed project key,
+    duplicate filenames, symlinks outside the project and outside the allowed
+    roots, a moved file, a stale hash followed by reindex, an expected
+    revision, a second database connection, an index with null ranges,
+    permission failure, oversized files, excerpt shrinking, and invalid UTF-8.
+- **Next milestone:** Phase 6 step 7 — source viewer.
 
 ---
