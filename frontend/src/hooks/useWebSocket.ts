@@ -11,6 +11,7 @@
 import { useEffect, useRef, useCallback, useState } from 'react';
 import { useTreeStore } from '@/stores/treeStore';
 import { useImpactStore } from '@/stores/impactStore';
+import { useSourceStore } from '@/stores/sourceStore';
 
 type MessageHandler = (data: unknown) => void;
 
@@ -248,8 +249,10 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
                         applyGraphUpdate: (affected, revision) =>
                             applyGraphUpdate(affected, revision),
                         refreshAfterReconnect: () => runRecovery(),
-                        onProjectRevision: (project, revision) =>
-                            useImpactStore.getState().handleProjectRevision(project, revision),
+                        onProjectRevision: (project, revision) => {
+                            useImpactStore.getState().handleProjectRevision(project, revision);
+                            useSourceStore.getState().handleProjectRevision(project, revision);
+                        },
                         onRevisionsSynced: (revisions) =>
                             useImpactStore.getState().syncProjectRevisions(revisions),
                     });

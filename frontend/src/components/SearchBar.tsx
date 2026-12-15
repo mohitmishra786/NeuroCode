@@ -4,6 +4,7 @@
 
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { useTreeStore, NODE_COLORS } from '@/stores/treeStore';
+import { useSourceStore } from '@/stores/sourceStore';
 
 export function SearchBar() {
     const [isFocused, setIsFocused] = useState(false);
@@ -12,6 +13,7 @@ export function SearchBar() {
     const search = useTreeStore((state) => state.search);
     const setSearchQuery = useTreeStore((state) => state.setSearchQuery);
     const navigateToSearchResult = useTreeStore((state) => state.navigateToSearchResult);
+    const openSource = useSourceStore((state) => state.open);
     const inputRef = useRef<HTMLInputElement>(null);
     const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -115,8 +117,8 @@ export function SearchBar() {
             {isFocused && searchQuery && searchResults.length > 0 && (
                 <div className="search-results">
                     {searchResults.slice(0, 10).map((result) => (
+                        <div key={result.id} className="search-result-row">
                         <button
-                            key={result.id}
                             className="search-result-item"
                             onClick={() => handleResultClick(result.id)}
                         >
@@ -136,6 +138,17 @@ export function SearchBar() {
                                 <span className="search-result-line">L{result.lineNumber}</span>
                             )}
                         </button>
+                        <button
+                            type="button"
+                            className="search-result-source"
+                            onMouseDown={(event) => {
+                                event.preventDefault();
+                                void openSource(result.id);
+                            }}
+                        >
+                            View source
+                        </button>
+                        </div>
                     ))}
                 </div>
             )}

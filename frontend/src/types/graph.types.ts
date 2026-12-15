@@ -514,3 +514,26 @@ export interface AffectedTestsResponse {
     readonly offset: number;
     readonly truncated: boolean;
 }
+
+export interface SourceRange {
+    readonly start_line: number;
+    readonly start_column: number;
+    readonly end_line: number;
+    readonly end_column: number;
+    readonly start_byte: number;
+    readonly end_byte: number;
+}
+
+export interface SourceExcerpt {
+    readonly project: string;
+    readonly node_id: string;
+    readonly revision: number;
+    readonly relative_path: string;
+    readonly language: string;
+    readonly content_hash: string;
+    readonly definition: SourceRange;
+    readonly excerpt: SourceRange;
+    readonly text: string;
+    readonly selection_start: number;
+    readonly selection_end: number;
+}

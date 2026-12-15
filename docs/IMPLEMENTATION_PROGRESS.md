@@ -892,6 +892,19 @@ Blocked / Deferred (with justification).
     roots, a moved file, a stale hash followed by reindex, an expected
     revision, a second database connection, an index with null ranges,
     permission failure, oversized files, excerpt shrinking, and invalid UTF-8.
-- **Next milestone:** Phase 6 step 7 — source viewer.
+- **Step 7 — source viewer:** Verified.
+  - Vitest `SourcePanel.test.tsx` — **7 passed**. The same run kept
+    `ImpactPanel.test.tsx`, `SearchBar.test.tsx`, and
+    `websocketRevisions.test.ts` green (**27 passed** across the four files).
+    `npm run type-check` exit 0. The panel test covers the hand-written CRLF
+    span (decorator, `café`, tab, rocket), a late response, preserved graph
+    and impact state, a stale file, an unrelated project revision, the editor
+    link, and focus restoration.
+  - Chromium `e2e/impact-analysis.mjs` exit 0. It showed `alone()` and the
+    multiline `fetch` body, kept the settled viewport and the impact result,
+    saw `Cache-Control: no-store`, refreshed `label = "refreshed"` after the
+    file committed, and cleared the excerpt when the symbol was removed.
+    The earlier impact checks in that run also passed.
+- **Next milestone:** Phase 6 step 8 — final verification.
 
 ---

@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Source viewer:** a dialog opened from the node details, search results,
+  and impact rows. It shows the project-relative file, line numbers, and
+  the symbol's byte range, and it leaves the graph, search, and impact
+  state in place. A late response for another symbol is discarded.
 - **Local source excerpts:** `GET /graph/source/{node_id:path}` returns the
   indexed symbol's UTF-8 span, an optional line window, and the bytes those
   coordinates were checked against. Responses send `Cache-Control: no-store`.

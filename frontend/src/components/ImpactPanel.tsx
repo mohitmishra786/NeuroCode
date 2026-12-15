@@ -9,6 +9,7 @@
 import { useEffect } from 'react';
 import { useTreeStore, NODE_COLORS } from '@/stores/treeStore';
 import { useImpactStore } from '@/stores/impactStore';
+import { useSourceStore } from '@/stores/sourceStore';
 import {
     IMPACT_RELATIONSHIP_TYPES,
     ImpactEdge,
@@ -110,6 +111,13 @@ function ImpactItemRow({
                 <div className="impact-item-badges">
                     <span className="impact-badge impact-badge-type">{item.type}</span>
                     <span className="impact-badge impact-badge-depth">d{item.depth}</span>
+                    <button
+                        type="button"
+                        className="impact-source-btn"
+                        onClick={() => void useSourceStore.getState().open(item.id)}
+                    >
+                        View source
+                    </button>
                 </div>
             </div>
 

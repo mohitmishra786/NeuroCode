@@ -1579,6 +1579,124 @@ body {
   box-shadow: 0 0 0 4px var(--color-accent), 0 0 18px var(--color-accent) !important;
 }
 
+/* ===== Source panel ===== */
+.source-panel {
+  position: fixed;
+  top: 72px;
+  right: 24px;
+  z-index: 30;
+  width: min(640px, calc(100vw - 48px));
+  max-height: calc(100vh - 96px);
+  overflow: auto;
+  padding: var(--space-lg);
+  background: var(--color-surface);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  box-shadow: 0 12px 40px var(--color-shadow);
+}
+
+.source-panel-header,
+.source-actions,
+.source-path {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.source-panel-header {
+  justify-content: space-between;
+}
+
+.source-panel h2,
+.source-path {
+  margin: 0;
+}
+
+.source-revision,
+.source-gutter {
+  color: var(--color-text-secondary);
+}
+
+.source-actions {
+  flex-wrap: wrap;
+  margin: var(--space-sm) 0;
+}
+
+.source-actions button,
+.source-retry,
+.source-close,
+.source-editor {
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-hover);
+  color: var(--color-text);
+  border-radius: 8px;
+  padding: 4px 8px;
+  font: inherit;
+  text-decoration: none;
+}
+
+.source-root {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: var(--space-sm);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+
+.source-root input {
+  font: inherit;
+  color: var(--color-text);
+  background: var(--color-background);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 6px 8px;
+}
+
+.source-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  background: var(--color-background);
+  border-radius: 8px;
+  padding: var(--space-sm);
+  overflow: auto;
+}
+
+.source-line {
+  display: flex;
+  gap: var(--space-sm);
+  white-space: pre;
+}
+
+.source-gutter {
+  width: 2.5rem;
+  text-align: right;
+  user-select: none;
+}
+
+.source-selected {
+  background: rgba(16, 185, 129, 0.35);
+}
+
+.source-token-keyword { color: #c084fc; }
+.source-token-string { color: #86efac; }
+.source-token-comment { color: #94a3b8; }
+.source-token-number { color: #fdba74; }
+.source-token-decorator { color: #93c5fd; }
+
+.source-status-error { color: var(--color-error); }
+
+.search-result-row {
+  display: flex;
+  align-items: stretch;
+}
+
+.search-result-row .search-result-item {
+  flex: 1;
+}
+
 /* ===== Impact Analysis Panel ===== */
 .impact-panel {
   display: flex;

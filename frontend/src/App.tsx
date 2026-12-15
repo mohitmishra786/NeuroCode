@@ -7,6 +7,7 @@ import { TreeGraph } from '@/components/TreeGraph';
 import { SearchBar } from '@/components/SearchBar';
 import { NodeInfoPanel } from '@/components/NodeInfoPanel';
 import { ImpactPanel } from '@/components/ImpactPanel';
+import { SourcePanel } from '@/components/SourcePanel';
 import { Breadcrumbs } from '@/components/Breadcrumbs';
 import { ControlPanel } from '@/components/ControlPanel';
 import { ThemeToggle } from '@/components/ThemeToggle';
@@ -173,6 +174,7 @@ function App() {
                     <NodeInfoPanel />
                     <ImpactPanel />
                 </aside>
+                <SourcePanel />
             </main>
         </div>
     );

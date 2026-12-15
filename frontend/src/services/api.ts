@@ -16,6 +16,7 @@ import {
     CalleesResponse,
     DependencyPathResponse,
     AffectedTestsResponse,
+    SourceExcerpt,
     isValidApiNode,
     isValidSearchResponse,
     isValidRootNodesResponse,
@@ -467,6 +468,68 @@ export const api = {
             `${API_BASE}/graph/affected-tests/${encodedId}${qs ? `?${qs}` : ''}`,
             { signal: options?.signal },
         );
+    },
+
+    /**
+     * Local excerpt for one indexed symbol. Not deduplicated: callers cancel
+     * the previous request themselves. `cache: 'no-store'` keeps the response
+     * out of the browser's HTTP cache.
+     */
+    async getSource(
+        nodeId: string,
+        options?: {
+            contextLines?: number;
+            expectedRevision?: number;
+            signal?: AbortSignal;
+        },
+    ): Promise<SourceExcerpt> {
+        const encodedId = nodeId.split('/').map(encodeURIComponent).join('/');
+        const params = new URLSearchParams();
+        params.set('context_lines', String(options?.contextLines ?? 3));
+        if (options?.expectedRevision !== undefined) {
+            params.set('expected_revision', String(options.expectedRevision));
+        }
+        const response = await fetch(
+            `${API_BASE}/graph/source/${encodedId}?${params.toString()}`,
+            {
+                signal: options?.signal,
+                cache: 'no-store',
+                headers: { Accept: 'application/json' },
+            },
+        );
+        const raw = await response.text();
+        let payload: {
+            error?: {
+                code?: string;
+                message?: string;
+                retryable?: boolean;
+                revision?: number;
+                project?: string;
+                relative_path?: string;
+            };
+        } = {};
+        if (raw) {
+            try {
+                payload = JSON.parse(raw) as typeof payload;
+            } catch {
+                payload = {};
+            }
+        }
+        if (!response.ok) {
+            const error = payload.error;
+            throw new ApiError(
+                response.status,
+                error?.message || 'Source request failed',
+                {
+                    code: error?.code,
+                    retryable: error?.retryable === true,
+                    revision: error?.revision,
+                    project: error?.project,
+                    relativePath: error?.relative_path,
+                },
+            );
+        }
+        return JSON.parse(raw) as SourceExcerpt;
     },
 };
 

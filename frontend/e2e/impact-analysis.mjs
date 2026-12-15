@@ -105,6 +105,10 @@ async function main() {
   deepSource += `${'    '.repeat(8)}return helper()\n`;
   writeFileSync(`${WORK}/deep.py`, deepSource);
   writeFileSync(`${WORK}/isolated.py`, 'def alone() -> None:\n    return None\n');
+  writeFileSync(
+    `${WORK}/repository.py`,
+    'from database import read\n\n\ndef fetch() -> str:\n    value = read()\n    label = "fetched"\n    return value\n\n\ndef unrelated_sibling() -> str:\n    return "sibling"\n',
+  );
   const projectKey = 'e2e-impact';
   const scoped = (rel) => `${projectKey}::${rel}`;
 
@@ -340,6 +344,105 @@ async function main() {
     'complete empty CALLS result does not claim omitted dependents',
     (await page.getByText(/some dependents may be missing/i).count()) === 0,
   );
+
+  async function settledViewport() {
+    let previous = '';
+    for (let attempt = 0; attempt < 15; attempt += 1) {
+      const current = await page.evaluate(() =>
+        document.querySelector('.react-flow__viewport')?.getAttribute('style') ?? '',
+      );
+      if (current && current === previous) return current;
+      previous = current;
+      await sleep(200);
+    }
+    return previous;
+  }
+
+  const impactBeforeSource = await page.locator('.impact-panel').innerText();
+  const viewportBefore = await settledViewport();
+  await page.locator('.node-info-panel').getByRole('button', { name: 'View source' }).click();
+  await page.locator('.source-code').waitFor({ timeout: 10000 });
+  const aloneSource = await page.locator('.source-code').innerText();
+  const viewportAfter = await settledViewport();
+  const impactAfterSource = await page.locator('.impact-panel').innerText();
+  check(
+    'source shows alone()',
+    aloneSource.includes('def alone') && aloneSource.includes('return None'),
+    aloneSource,
+  );
+  check(
+    'opening source keeps the viewport',
+    viewportAfter === viewportBefore,
+    `before=${viewportBefore} after=${viewportAfter}`,
+  );
+  check(
+    'opening source keeps the impact result',
+    impactAfterSource === impactBeforeSource,
+    `before=${JSON.stringify(impactBeforeSource)} after=${JSON.stringify(impactAfterSource)}`,
+  );
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.querySelector('.source-panel') === null);
+
+  await selectViaKeyboard(page, scoped('repository.py::fetch'));
+  const sourceResponse = page.waitForResponse(
+    (response) => response.url().includes('/graph/source/') && response.ok(),
+  );
+  await page.locator('.node-info-panel').getByRole('button', { name: 'View source' }).click();
+  const opened = await sourceResponse;
+  check(
+    'source response is not stored by the browser cache',
+    opened.headers()['cache-control'] === 'no-store',
+    opened.headers()['cache-control'] ?? '',
+  );
+  await page.locator('.source-code').waitFor();
+  const fetchSource = await page.locator('.source-code').innerText();
+  check(
+    'source shows the multiline fetch body',
+    fetchSource.includes('def fetch') &&
+      fetchSource.includes('value = read()') &&
+      fetchSource.includes('label = "fetched"'),
+    fetchSource,
+  );
+
+  writeFileSync(
+    `${WORK}/repository.py`,
+    readFileSync(`${WORK}/repository.py`, 'utf8').replace('label = "fetched"', 'label = "refreshed"'),
+  );
+  await page.waitForFunction(
+    () => {
+      const code = document.querySelector('.source-code');
+      const refresh = [...document.querySelectorAll('.source-panel button')]
+        .some((button) => button.textContent?.includes('Refresh source'));
+      return code?.textContent?.includes('refreshed') || refresh;
+    },
+    null,
+    { timeout: 20000 },
+  );
+  if (!(await page.locator('.source-code').count()) ||
+      !(await page.locator('.source-code').innerText()).includes('refreshed')) {
+    await page.locator('.source-panel').getByRole('button', { name: 'Refresh source' }).click();
+  }
+  await page.waitForFunction(
+    () => document.querySelector('.source-code')?.textContent?.includes('refreshed'),
+    null,
+    { timeout: 10000 },
+  );
+  check('source refreshes after the edit commits', true);
+
+  writeFileSync(
+    `${WORK}/repository.py`,
+    'from database import read\n\n\ndef unrelated_sibling() -> str:\n    return "sibling"\n',
+  );
+  await page.waitForFunction(
+    () => {
+      const panel = document.querySelector('.source-panel');
+      const text = panel?.textContent ?? '';
+      return text.includes('not in the index') || text.includes('not available') || text.includes('no source');
+    },
+    null,
+    { timeout: 20000 },
+  );
+  check('removing the symbol clears the open excerpt', true);
 
   const criticalErrors = consoleErrors.filter(
     (e) => !e.includes('Failed to load resource') || !e.includes('404'),
