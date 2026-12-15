@@ -294,6 +294,9 @@ class _ParsedSnapshotGraph:
     node_records: dict[str, dict[str, Any]] = field(default_factory=dict)
     structural_edges: list[tuple[str, str, str]] = field(default_factory=list)
     dependency_edges: list[tuple[str, str, str]] = field(default_factory=list)
+    structural_children_by_src: dict[str, list[tuple[str, str, str]]] = field(default_factory=dict)
+    incoming_by_dst: dict[tuple[str, str], list[str]] = field(default_factory=dict)
+    outgoing_by_src: dict[tuple[str, str], list[str]] = field(default_factory=dict)
 
 
 class _SnapshotGraphClient:
@@ -317,12 +320,15 @@ class _SnapshotGraphClient:
     ) -> list[dict[str, Any]]:
         if not frontier_ids:
             return []
-        fset = set(frontier_ids)
         prefix = f"{project_key}::"
+        by_src = self._graph.structural_children_by_src
+        node_records = self._graph.node_records
         rows: list[dict[str, Any]] = []
-        for src, dst, rel_type in self._graph.structural_edges:
-            if src in fset and dst.startswith(prefix):
-                child = self._graph.node_records.get(dst)
+        for src in frontier_ids:
+            for _, dst, rel_type in by_src.get(src, ()):
+                if not dst.startswith(prefix):
+                    continue
+                child = node_records.get(dst)
                 rows.append(
                     {
                         "source_id": src,
@@ -345,52 +351,58 @@ class _SnapshotGraphClient:
     ) -> list[dict[str, Any]]:
         if not frontier_ids or not rel_types:
             return []
-        fset = set(frontier_ids)
         vset = set(visited_ids)
-        rset = set(rel_types)
         prefix = f"{project_key}::"
+        node_records = self._graph.node_records
         rows: list[dict[str, Any]] = []
-        for src, dst, rel_type in self._graph.dependency_edges:
-            if rel_type not in rset:
-                continue
-            if direction == "incoming":
-                if dst in fset and src.startswith(prefix) and src not in vset:
-                    neighbor = self._graph.node_records.get(src)
-                    if neighbor is None:
-                        continue
-                    rows.append(
-                        {
-                            "node_id": src,
-                            "name": neighbor["name"],
-                            "labels": neighbor["labels"],
-                            "qualified_name": neighbor["qualified_name"],
-                            "path": neighbor["path"],
-                            "line_number": neighbor["line_number"],
-                            "source_id": src,
-                            "target_id": dst,
-                            "rel_type": rel_type,
-                            "via_id": dst,
-                        }
-                    )
-            elif direction == "outgoing":
-                if src in fset and dst.startswith(prefix) and dst not in vset:
-                    neighbor = self._graph.node_records.get(dst)
-                    if neighbor is None:
-                        continue
-                    rows.append(
-                        {
-                            "node_id": dst,
-                            "name": neighbor["name"],
-                            "labels": neighbor["labels"],
-                            "qualified_name": neighbor["qualified_name"],
-                            "path": neighbor["path"],
-                            "line_number": neighbor["line_number"],
-                            "source_id": src,
-                            "target_id": dst,
-                            "rel_type": rel_type,
-                            "via_id": src,
-                        }
-                    )
+        if direction == "incoming":
+            adj = self._graph.incoming_by_dst
+            for dst in frontier_ids:
+                for rel_type in rel_types:
+                    for src in adj.get((dst, rel_type), ()):
+                        if not src.startswith(prefix) or src in vset:
+                            continue
+                        neighbor = node_records.get(src)
+                        if neighbor is None:
+                            continue
+                        rows.append(
+                            {
+                                "node_id": src,
+                                "name": neighbor["name"],
+                                "labels": neighbor["labels"],
+                                "qualified_name": neighbor["qualified_name"],
+                                "path": neighbor["path"],
+                                "line_number": neighbor["line_number"],
+                                "source_id": src,
+                                "target_id": dst,
+                                "rel_type": rel_type,
+                                "via_id": dst,
+                            }
+                        )
+        elif direction == "outgoing":
+            adj = self._graph.outgoing_by_src
+            for src in frontier_ids:
+                for rel_type in rel_types:
+                    for dst in adj.get((src, rel_type), ()):
+                        if not dst.startswith(prefix) or dst in vset:
+                            continue
+                        neighbor = node_records.get(dst)
+                        if neighbor is None:
+                            continue
+                        rows.append(
+                            {
+                                "node_id": dst,
+                                "name": neighbor["name"],
+                                "labels": neighbor["labels"],
+                                "qualified_name": neighbor["qualified_name"],
+                                "path": neighbor["path"],
+                                "line_number": neighbor["line_number"],
+                                "source_id": src,
+                                "target_id": dst,
+                                "rel_type": rel_type,
+                                "via_id": src,
+                            }
+                        )
         rows.sort(key=lambda r: (r["node_id"], r["rel_type"], r["via_id"]))
         return rows[:limit]
 
@@ -687,7 +699,11 @@ def _register_module_symbols(
         register_class(cls, ())
 
 
-def _parse_snapshot_sync(snapshot: SnapshotData) -> _ParsedSnapshotGraph:
+def _parse_snapshot_sync(
+    snapshot: SnapshotData,
+    *,
+    skip_fingerprint_paths: frozenset[str] = frozenset(),
+) -> _ParsedSnapshotGraph:
     """Materialize ``snapshot`` outside watched roots and parse canonically."""
     with snapshot.materialized_directory() as temp_dir:
         pp = ProjectParser(temp_dir, project_key=snapshot.project_key)
@@ -740,7 +756,13 @@ def _parse_snapshot_sync(snapshot: SnapshotData) -> _ParsedSnapshotGraph:
     for mod in modules:
         snap_file = snapshot.files.get(mod.relative_path)
         raw_bytes = snap_file.content if snap_file is not None else b""
-        module_fp, ast_fps = _collect_ast_fingerprints(raw_bytes, parser=py_parser)
+        if mod.relative_path in skip_fingerprint_paths and snap_file is not None:
+            # Byte-identical files at matching paths share canonical IDs and ASTs;
+            # skip the extra Tree-sitter CST pass and fall back to body hashes.
+            module_fp = f"unchanged:{snap_file.content_hash}"
+            ast_fps: dict[tuple[str, tuple[str, ...]], tuple[str, str]] = {}
+        else:
+            module_fp, ast_fps = _collect_ast_fingerprints(raw_bytes, parser=py_parser)
         _register_module_symbols(
             mod,
             module_fp,
@@ -812,6 +834,17 @@ def _parse_snapshot_sync(snapshot: SnapshotData) -> _ParsedSnapshotGraph:
         elif rtype in ("CALLS", "IMPORTS", "INHERITS"):
             dependency_edges.add((rel.source_id, rel.target_id, rtype))
 
+    sorted_structural = sorted(structural_edges)
+    sorted_deps = sorted(dependency_edges)
+    structural_children_by_src: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
+    for edge in sorted_structural:
+        structural_children_by_src[edge[0]].append(edge)
+    incoming_by_dst: dict[tuple[str, str], list[str]] = defaultdict(list)
+    outgoing_by_src: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for src, dst, rtype in sorted_deps:
+        outgoing_by_src[(src, rtype)].append(dst)
+        incoming_by_dst[(dst, rtype)].append(src)
+
     return _ParsedSnapshotGraph(
         project_key=snapshot.project_key,
         packages=packages,
@@ -823,8 +856,11 @@ def _parse_snapshot_sync(snapshot: SnapshotData) -> _ParsedSnapshotGraph:
         import_locations=import_locations,
         inherit_locations=inherit_locations,
         node_records=node_records,
-        structural_edges=sorted(structural_edges),
-        dependency_edges=sorted(dependency_edges),
+        structural_edges=sorted_structural,
+        dependency_edges=sorted_deps,
+        structural_children_by_src=dict(structural_children_by_src),
+        incoming_by_dst=dict(incoming_by_dst),
+        outgoing_by_src=dict(outgoing_by_src),
     )
 
 
@@ -843,23 +879,24 @@ def _match_module_moves(
     matched: dict[str, str] = {}
     ambiguous = 0
 
-    def non_trivial_syms(
-        graph: _ParsedSnapshotGraph, mod_id: str
-    ) -> set[str]:
-        return {
-            sym.structural_fingerprint
-            for sym in graph.symbols.values()
-            if sym.module_id == mod_id and sym.kind != "module"
-        }
+    def _index_non_trivial(graph: _ParsedSnapshotGraph) -> dict[str, set[str]]:
+        by_mod: dict[str, set[str]] = defaultdict(set)
+        for sym in graph.symbols.values():
+            if sym.kind != "module":
+                by_mod[sym.module_id].add(sym.structural_fingerprint)
+        return by_mod
+
+    base_fps_by_mod = _index_non_trivial(base_graph)
+    target_fps_by_mod = _index_non_trivial(target_graph)
 
     # Pass 1: exact unique structural fingerprint match (for non-empty modules)
     base_by_fp: dict[str, list[str]] = defaultdict(list)
     target_by_fp: dict[str, list[str]] = defaultdict(list)
     for mod_id, mod in base_mods.items():
-        if non_trivial_syms(base_graph, mod_id):
+        if base_fps_by_mod.get(mod_id):
             base_by_fp[mod.structural_fingerprint].append(mod_id)
     for mod_id, mod in target_mods.items():
-        if non_trivial_syms(target_graph, mod_id):
+        if target_fps_by_mod.get(mod_id):
             target_by_fp[mod.structural_fingerprint].append(mod_id)
 
     for fp, b_ids in base_by_fp.items():
@@ -873,8 +910,8 @@ def _match_module_moves(
     rem_target = {mid: m for mid, m in target_mods.items() if mid not in set(matched.values())}
 
     # Pass 2: mutual-unique shared symbol fingerprint overlap
-    base_sym_fps = {mid: non_trivial_syms(base_graph, mid) for mid in rem_base}
-    target_sym_fps = {mid: non_trivial_syms(target_graph, mid) for mid in rem_target}
+    base_sym_fps = {mid: base_fps_by_mod.get(mid, set()) for mid in rem_base}
+    target_sym_fps = {mid: target_fps_by_mod.get(mid, set()) for mid in rem_target}
 
     def best_unique_partner(
         source_id: str,
@@ -1231,10 +1268,52 @@ async def compare_snapshots_with_locations(
             f"max_depth must be between 1 and {MAX_DEPTH}",
         )
 
-    base_graph, target_graph = await asyncio.gather(
-        asyncio.to_thread(_parse_snapshot_sync, base_snapshot),
-        asyncio.to_thread(_parse_snapshot_sync, target_snapshot),
+    unchanged_paths = frozenset(
+        rel
+        for rel in base_snapshot.files.keys() & target_snapshot.files.keys()
+        if base_snapshot.files[rel].content_hash == target_snapshot.files[rel].content_hash
     )
+    base_graph, target_graph = await asyncio.gather(
+        asyncio.to_thread(
+            _parse_snapshot_sync,
+            base_snapshot,
+            skip_fingerprint_paths=unchanged_paths,
+        ),
+        asyncio.to_thread(
+            _parse_snapshot_sync,
+            target_snapshot,
+            skip_fingerprint_paths=unchanged_paths,
+        ),
+    )
+    return await asyncio.to_thread(
+        _compare_parsed_graphs_sync,
+        base_graph,
+        target_graph,
+        base_snapshot=base_snapshot,
+        target_snapshot=target_snapshot,
+        mode=mode,
+        live_revision=live_revision,
+        max_depth=max_depth,
+        relationships=relationships,
+    )
+
+
+def _compare_parsed_graphs_sync(
+    base_graph: _ParsedSnapshotGraph,
+    target_graph: _ParsedSnapshotGraph,
+    *,
+    base_snapshot: SnapshotData,
+    target_snapshot: SnapshotData,
+    mode: ComparisonMode,
+    live_revision: int,
+    max_depth: int,
+    relationships: str | None,
+) -> tuple[
+    ComparisonGraphResult,
+    dict[str, SnapshotSymbolLocation],
+    dict[str, SnapshotSymbolLocation],
+]:
+    """Compare two parsed snapshots and run bounded impact off the event loop."""
 
     base_syms = base_graph.symbols
     target_syms = target_graph.symbols
@@ -1637,15 +1716,21 @@ async def compare_snapshots_with_locations(
     target_test_ids: set[str] = set()
     effective_rels: list[str] = []
 
-    for subject_id, reason_kind, side in sorted(impact_subjects, key=lambda x: (x[2], x[0])):
-        snap_client = base_client if side == "base" else target_client
-        full_res: FullImpactResult = await impact_svc.analyze_impact_full(
-            snap_client,  # type: ignore[arg-type]
-            subject_id,
-            max_depth=max_depth,
-            relationships=relationships,
-            project=base_snapshot.project_key,
-        )
+    async def _run_impact_evaluations() -> list[tuple[str, str, SideLabel, FullImpactResult]]:
+        evaluations: list[tuple[str, str, SideLabel, FullImpactResult]] = []
+        for subject_id, reason_kind, side in sorted(impact_subjects, key=lambda x: (x[2], x[0])):
+            snap_client = base_client if side == "base" else target_client
+            full_res = await impact_svc.analyze_impact_full(
+                snap_client,  # type: ignore[arg-type]
+                subject_id,
+                max_depth=max_depth,
+                relationships=relationships,
+                project=base_snapshot.project_key,
+            )
+            evaluations.append((subject_id, reason_kind, side, full_res))
+        return evaluations
+
+    for subject_id, reason_kind, side, full_res in asyncio.run(_run_impact_evaluations()):
         effective_rels = list(full_res.relationships)
         if full_res.truncated:
             any_truncated = True

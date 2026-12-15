@@ -544,3 +544,65 @@ async def test_git_api_high_degree_evidence_pagination_and_source_beyond_100(
         )
         assert last_callee_src.status_code == 200, last_callee_src.text
         assert "def helper_129():" in last_callee_src.json()["text"]
+
+
+@pytest.mark.asyncio
+async def test_git_service_strips_content_bounds_bytes_and_caps_concurrency(
+    git_api_client: Neo4jClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cached entries drop raw file bytes, enforce byte budgets, and bound concurrent compares."""
+    import asyncio
+
+    from graph_db.git_service import GitCompareRequest, GitComparisonService
+
+    repo = tmp_path / "opt2_repo"
+    repo.mkdir()
+    run_git(repo, ["init", "-b", "main"])
+    run_git(repo, ["config", "user.name", "NeuroCode Test"])
+    run_git(repo, ["config", "user.email", "test@neurocode.local"])
+    run_git(repo, ["config", "commit.gpgsign", "false"])
+    (repo / "app.py").write_text("def core(x: int) -> int:\n    return x\n" * 40, encoding="utf-8")
+    run_git(repo, ["add", "-A"])
+    run_git(repo, ["commit", "-m", "v1"])
+    sha1 = run_git(repo, ["rev-parse", "HEAD"]).stdout.decode("utf-8").strip()
+
+    (repo / "app.py").write_text("def core(x: int) -> int:\n    return x + 1\n" * 40, encoding="utf-8")
+    run_git(repo, ["add", "-A"])
+    run_git(repo, ["commit", "-m", "v2"])
+    sha2 = run_git(repo, ["rev-parse", "HEAD"]).stdout.decode("utf-8").strip()
+
+    await _index_repo(git_api_client, repo, "opt2")
+
+    # 1. Byte-budget LRU eviction & content stripping
+    svc = GitComparisonService(max_entries=16, max_cache_bytes=10_000, max_concurrent_compares=1)
+    active = 0
+    max_seen_active = 0
+    orig_compare = __import__("graph_db.git_compare", fromlist=["compare_snapshots_with_locations"]).compare_snapshots_with_locations
+
+    async def instrumented_compare(*args: object, **kwargs: object) -> object:
+        nonlocal active, max_seen_active
+        active += 1
+        max_seen_active = max(max_seen_active, active)
+        try:
+            await asyncio.sleep(0.02)
+            return await orig_compare(*args, **kwargs)
+        finally:
+            active -= 1
+
+    monkeypatch.setattr("graph_db.git_service.compare_snapshots_with_locations", instrumented_compare)
+
+    req = GitCompareRequest(project="opt2", mode="commits", base=sha1, target=sha2)
+    r1, r2, r3 = await asyncio.gather(
+        svc.compare(git_api_client, req),
+        svc.compare(git_api_client, req),
+        svc.compare(git_api_client, req),
+    )
+    assert max_seen_active == 1
+    assert r1.comparison_id in svc._entries or r3.comparison_id in svc._entries
+    # Byte cap evicts older entries even when max_entries=16 hasn't been reached
+    assert len(svc._entries) < 3
+    for cached in svc._entries.values():
+        assert all(f.content == b"" for f in cached.base_snapshot.files.values())
+        assert all(f.content == b"" for f in cached.target_snapshot.files.values())
+        assert set(cached.base_locs).issubset(cached.bound_ids_base)
+        assert set(cached.target_locs).issubset(cached.bound_ids_target)

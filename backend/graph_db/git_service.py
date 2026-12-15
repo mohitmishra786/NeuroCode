@@ -37,6 +37,7 @@ from graph_db.git_snapshot import (
     EndpointSnapshotInfo,
     GitCompareError,
     SnapshotData,
+    SnapshotFile,
     SnapshotLimits,
     _inspect_git_context_sync,
     list_project_git_refs,
@@ -61,6 +62,8 @@ from utils.logger import get_logger
 logger = get_logger("graph_db.git_service")
 
 MAX_CACHED_COMPARISONS = 16
+MAX_CACHE_BYTES = 64 * 1024 * 1024
+MAX_CONCURRENT_COMPARES = 2
 COMPARISON_TTL_SECONDS = 600.0
 DEFAULT_PAGE_LIMIT = 100
 MAX_PAGE_LIMIT = 2_000
@@ -196,6 +199,47 @@ class _StoredComparison:
     target_locs: dict[str, SnapshotSymbolLocation]
     bound_ids_base: frozenset[str]
     bound_ids_target: frozenset[str]
+    estimated_bytes: int = 0
+
+
+def _strip_snapshot_contents(snapshot: SnapshotData) -> SnapshotData:
+    """Retain file metadata needed for bound reads without pinning file source bytes."""
+    return SnapshotData(
+        project_key=snapshot.project_key,
+        endpoint=snapshot.endpoint,
+        files={
+            rel: SnapshotFile(
+                relative_path=f.relative_path,
+                content=b"",
+                content_hash=f.content_hash,
+                blob_oid=f.blob_oid,
+            )
+            for rel, f in snapshot.files.items()
+        },
+        manifest_digest=snapshot.manifest_digest,
+        repo_root=snapshot.repo_root,
+        repo_relative_prefix=snapshot.repo_relative_prefix,
+    )
+
+
+def _estimate_entry_bytes(
+    result: ComparisonGraphResult,
+    base_snapshot: SnapshotData,
+    target_snapshot: SnapshotData,
+    bound_count: int,
+) -> int:
+    """Conservative in-memory footprint estimate for LRU byte-budget eviction."""
+    file_meta_bytes = (len(base_snapshot.files) + len(target_snapshot.files)) * 256
+    result_bytes = (
+        len(result.symbol_changes) * 512
+        + len(result.relationship_changes) * 384
+        + len(result.unresolved_changes) * 384
+        + sum(
+            (len(imp.incoming) + len(imp.outgoing) + len(imp.affected_tests)) * 256
+            for imp in result.impact_results
+        )
+    )
+    return 4096 + file_meta_bytes + result_bytes + bound_count * 256
 
 
 def _collect_bound_ids(result: ComparisonGraphResult) -> tuple[frozenset[str], frozenset[str]]:
@@ -251,16 +295,27 @@ class GitComparisonService:
         self,
         *,
         max_entries: int = MAX_CACHED_COMPARISONS,
+        max_cache_bytes: int = MAX_CACHE_BYTES,
+        max_concurrent_compares: int = MAX_CONCURRENT_COMPARES,
         ttl_seconds: float = COMPARISON_TTL_SECONDS,
         limits: SnapshotLimits | None = None,
     ) -> None:
         self._max_entries = max_entries
+        self._max_cache_bytes = max_cache_bytes
+        self._max_concurrent_compares = max(1, max_concurrent_compares)
+        self._compare_semaphore = asyncio.Semaphore(self._max_concurrent_compares)
         self._ttl_seconds = ttl_seconds
         self._limits = limits or SnapshotLimits()
         self._entries: OrderedDict[str, _StoredComparison] = OrderedDict()
+        self._cached_bytes = 0
+
+    def cache_bytes(self) -> int:
+        """Current estimated retained cache footprint in bytes."""
+        return self._cached_bytes
 
     def clear(self) -> None:
         self._entries.clear()
+        self._cached_bytes = 0
 
     def _evict_expired(self, now: float | None = None) -> None:
         current = time.monotonic() if now is None else now
@@ -270,14 +325,23 @@ class GitComparisonService:
             if (current - entry.created_at) >= self._ttl_seconds
         ]
         for key in expired_keys:
-            self._entries.pop(key, None)
+            evicted = self._entries.pop(key, None)
+            if evicted is not None:
+                self._cached_bytes = max(0, self._cached_bytes - evicted.estimated_bytes)
 
     def _store(self, entry: _StoredComparison) -> None:
         self._evict_expired(entry.created_at)
+        old = self._entries.pop(entry.comparison_id, None)
+        if old is not None:
+            self._cached_bytes = max(0, self._cached_bytes - old.estimated_bytes)
         self._entries[entry.comparison_id] = entry
         self._entries.move_to_end(entry.comparison_id)
-        while len(self._entries) > self._max_entries:
-            self._entries.popitem(last=False)
+        self._cached_bytes += entry.estimated_bytes
+        while len(self._entries) > self._max_entries or (
+            self._cached_bytes > self._max_cache_bytes and len(self._entries) > 1
+        ):
+            _, evicted = self._entries.popitem(last=False)
+            self._cached_bytes = max(0, self._cached_bytes - evicted.estimated_bytes)
 
     def _lookup(self, comparison_id: str, project: str) -> _StoredComparison:
         now = time.monotonic()
@@ -345,37 +409,51 @@ class GitComparisonService:
                 evidence_offset=request.evidence_offset,
             )
 
-        base_snap, target_snap = await read_two_snapshots(
-            client,
-            project_key=request.project,
-            mode=request.mode,
-            base_selector=request.base,
-            target_selector=request.target,
-            limits=self._limits,
-        )
-        record = await resolve_project_record(client, request.project)
-        result, base_locs, target_locs = await compare_snapshots_with_locations(
-            base_snap,
-            target_snap,
-            mode=request.mode,
-            live_revision=record["revision"],
-            max_depth=request.max_depth,
-            relationships=request.relationships,
-        )
+        async with self._compare_semaphore:
+            base_snap, target_snap = await read_two_snapshots(
+                client,
+                project_key=request.project,
+                mode=request.mode,
+                base_selector=request.base,
+                target_selector=request.target,
+                limits=self._limits,
+            )
+            record = await resolve_project_record(client, request.project)
+            result, base_locs, target_locs = await compare_snapshots_with_locations(
+                base_snap,
+                target_snap,
+                mode=request.mode,
+                live_revision=record["revision"],
+                max_depth=request.max_depth,
+                relationships=request.relationships,
+            )
         base_bound, target_bound = _collect_bound_ids(result)
+        stripped_base = _strip_snapshot_contents(base_snap)
+        stripped_target = _strip_snapshot_contents(target_snap)
+        pruned_base_locs = {sid: base_locs[sid] for sid in base_bound if sid in base_locs}
+        pruned_target_locs = {
+            sid: target_locs[sid] for sid in target_bound if sid in target_locs
+        }
+        est_bytes = _estimate_entry_bytes(
+            result,
+            stripped_base,
+            stripped_target,
+            len(pruned_base_locs) + len(pruned_target_locs),
+        )
         comparison_id = uuid.uuid4().hex
         entry = _StoredComparison(
             comparison_id=comparison_id,
             project=request.project,
             mode=request.mode,
             created_at=time.monotonic(),
-            base_snapshot=base_snap,
-            target_snapshot=target_snap,
+            base_snapshot=stripped_base,
+            target_snapshot=stripped_target,
             result=result,
-            base_locs=base_locs,
-            target_locs=target_locs,
+            base_locs=pruned_base_locs,
+            target_locs=pruned_target_locs,
             bound_ids_base=base_bound,
             bound_ids_target=target_bound,
+            estimated_bytes=est_bytes,
         )
         self._store(entry)
         logger.info(

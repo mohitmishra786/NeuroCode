@@ -765,3 +765,63 @@ async def test_unresolved_reference_transitions_matrix(
     assert fwd2.unresolved_changes[0].line_number == 2
     assert rev2.summary.unresolved_added_unresolved == 1
     assert rev2.unresolved_changes[0].line_number == 2
+
+
+@pytest.mark.asyncio
+async def test_snapshot_adjacency_index_and_unchanged_cst_skip_equivalence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Adjacency indexes and skip_fingerprint_paths preserve exact frontier & diff results."""
+    from graph_db.git_compare import (
+        _parse_snapshot_sync,
+        _ParsedSnapshotGraph,
+        _SnapshotGraphClient,
+    )
+
+    repo = tmp_path / "adj_repo"
+    repo.mkdir()
+    _init_temp_git_repo(repo)
+    _allow(monkeypatch, tmp_path)
+    (repo / "unchanged.py").write_text("def stay(x: int) -> int:\n    return x + 1\n", encoding="utf-8")
+    (repo / "changed.py").write_text(
+        "from unchanged import stay\n\ndef driver() -> int:\n    return stay(1)\n",
+        encoding="utf-8",
+    )
+    run_git(repo, ["add", "-A"])
+    run_git(repo, ["commit", "-m", "v1"])
+    sha1 = run_git(repo, ["rev-parse", "HEAD"]).stdout.decode("utf-8").strip()
+
+    (repo / "changed.py").write_text(
+        "from unchanged import stay\n\ndef driver() -> int:\n    return stay(2)\n",
+        encoding="utf-8",
+    )
+    run_git(repo, ["add", "-A"])
+    run_git(repo, ["commit", "-m", "v2"])
+    sha2 = run_git(repo, ["rev-parse", "HEAD"]).stdout.decode("utf-8").strip()
+
+    client = _FakeNeo4jClient({"cmp": (repo, 1)})
+    s1, s2 = await read_two_snapshots(
+        client,  # type: ignore[arg-type]
+        project_key="cmp",
+        mode="commits",
+        base_selector=sha1,
+        target_selector=sha2,
+    )
+    full_g1: _ParsedSnapshotGraph = _parse_snapshot_sync(s1)
+    fast_g1: _ParsedSnapshotGraph = _parse_snapshot_sync(
+        s1, skip_fingerprint_paths=frozenset({"unchanged.py"})
+    )
+    assert full_g1.structural_edges == fast_g1.structural_edges
+    assert full_g1.dependency_edges == fast_g1.dependency_edges
+
+    snap_client = _SnapshotGraphClient(fast_g1)
+    inc_rows = await snap_client.get_dependency_frontier(
+        ["cmp::unchanged.py::stay"], [], "cmp", ["CALLS"], "incoming"
+    )
+    assert [r["node_id"] for r in inc_rows] == ["cmp::changed.py::driver"]
+
+    full_res = await compare_snapshots(s1, s2, mode="commits", live_revision=1)
+    assert sorted(c.id for c in full_res.symbol_changes if c.change_type == "modified") == [
+        "cmp::changed.py",
+        "cmp::changed.py::driver",
+    ]
