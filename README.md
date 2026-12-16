@@ -76,6 +76,7 @@ python scripts/parse_codebase.py examples/demo_pkg --clear
 - Tree-sitter + AST parsing (4-pass pipeline)
 - Neo4j graph with package hierarchy
 - React + **ReactFlow** + dagre hierarchical layout
+- Local VS Code extension ([`extensions/vscode/`](extensions/vscode/)) for editor impact, callers, callees, and heuristic affected tests
 - Dark/light theme, search, breadcrumbs, node detail panel
 - Legend for node/edge types; double-click to expand
 
@@ -138,6 +139,7 @@ python scripts/parse_codebase.py /path/to/your/python/project
 
 - [API Reference](docs/API.md)
 - [Architecture Guide](docs/ARCHITECTURE.md)
+- [VS Code Extension Guide](docs/VSCODE_EXTENSION.md)
 - [Indexing & incremental updates](docs/INDEXING.md)
 - [Deployment Guide](docs/DEPLOYMENT.md)
 - [UI / design tokens](docs/UI.md)

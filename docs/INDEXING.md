@@ -105,11 +105,44 @@ a create. Send both paths in one update request (the watcher does this
 automatically). Identity is not tracked across renames in 0.x; a moved
 symbol gets a new ID and the old node disappears with its module.
 
-## Interrupted indexing
+## Interrupted indexing, privacy, and recovery
 
-Every update is a single transaction. A process that dies mid-update
-leaves the previous graph and revision unchanged; the next update retries
-the same work idempotently (all writes are MERGEs).
+Every incremental update runs in a single atomic transaction. Initial
+ingests exceeding Neo4j's per-transaction budget (`>2,500` modules or
+`>25,000` relationships) run bounded chunks under an explicit per-attempt
+`staging_token` with `Project.published = false` and `revision = 0`:
+
+- **Staged graphs remain invisible to readers:** `list_projects`,
+  `get_root_nodes`, `search_nodes`, `get_node_by_id`, impact/source
+  queries, watcher startup/routing, and WebSocket `connected` snapshots
+  ignore unpublished staged records (`published = false`) while preserving
+  all legacy projects whose `published` property is absent.
+- **Cancellation & crash recovery:** Chunk loops catch `BaseException`
+  (including `asyncio.CancelledError`) and propagate it after bounded,
+  owner-scoped cleanup. Each chunk checks `assert_staging_owner` against
+  `staging_token` before committing so concurrent writers for one key
+  never delete or overwrite another writer's published graph. Retrying
+  after an interrupted cleanup or hard process death purges abandoned
+  unpublished staging records and publishes `revision = 1` cleanly.
+
+## Checkout relocation (moving roots with identical contents)
+
+When a project key is reindexed from a different checkout directory
+(`Project.root_path` changed after canonical path resolution) whose graph
+contents, edges, and source ranges match the prior checkout:
+
+- **Ownership refreshes automatically:** `Project` metadata (`root_path`,
+  `name`, `remote_url`, `index_version`) and persisted absolute paths
+  (`Package.path`, `Module.path`) update atomically, `Project.revision`
+  advances cleanly, active `WatchService` registrations swap from the
+  orphaned old checkout to the new checkout, and cached Git comparisons
+  for that project are invalidated.
+- **Old checkouts stay isolated:** Edits and `/graph/update` requests on
+  the superseded checkout cannot advance or corrupt the relocated project.
+- **Same-root no-op guarantee:** Reindexing an equivalent normalized path
+  at the same root with unchanged metadata performs zero Neo4j writes
+  and preserves the existing revision. Incomplete relocations abort before
+  mutating Neo4j or moving watchers.
 
 ## Source ranges
 

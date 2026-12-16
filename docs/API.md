@@ -57,7 +57,7 @@ the old node disappears on the next incremental update (both paths
 supplied) or full reindex. Identity is not tracked across renames in 0.x.
 
 ### GET /graph/projects
-List all indexed projects.
+List all published indexed projects (unpublished staged ingests are excluded). Each `ProjectResponse` item includes `id`, `name`, `root_path`, `remote_url`, `index_version`, `last_indexed`, published `revision`, and `root_count`.
 
 ### GET /graph/root
 Get all root-level modules. Add `?project=<key>` to restrict to one project.
@@ -226,6 +226,33 @@ spans multiple projects, healthy projects still commit independently).
 ---
 
 ## Source excerpts
+
+### GET /graph/symbol-at-position
+
+Resolve an editor cursor position (`0`-based line and `0`-based UTF-16 code-unit
+offset, matching VS Code `Position`) to the innermost indexed symbol in one
+indexed file without re-parsing the workspace or returning source text.
+
+**Query parameters:**
+
+- `project` (string, required): exact published project key (supports `/` in query parameter)
+- `relative_path` (string, required): project-relative POSIX path (`..` or paths escaping the root fail with `403 outside_root`)
+- `line` (int, required, `>= 0`): zero-based editor line index
+- `character` (int, required, `>= 0`): zero-based UTF-16 code-unit offset on `line`
+- `expected_revision` (int, optional, `>= 0`): client-known revision (mismatch returns `409 revision_conflict` with `retryable: true`)
+
+**Resolution & coordinate behavior:**
+
+- Validates project ownership, revision consistency (`GraphReadChecked` retry loop), root confinement, and SHA-256 disk-byte parity identically to `GET /graph/source/{node_id:path}` (`Cache-Control: no-store`).
+- Converts `(line, character)` UTF-16 code units (honoring CRLF, tabs, decorators, nested functions/classes, and non-BMP surrogate pairs) into UTF-8 byte offsets and selects the innermost containing symbol with strict half-open `[start_byte, end_byte)` bounds.
+- Whitespace, comments, imports, gaps between definitions, exclusive end boundaries, or files with zero definitions fall back deterministically to the enclosing `Module` (`matched_by: "module"`). Invalid line/character coordinates or mid-surrogate offsets fail with `422 invalid_position`. Stale disk bytes fail with `409 stale_source` (`retryable: true`). Unindexed or unpublished projects fail with `404 project_not_found`.
+
+**Response (`SymbolAtPositionResponse`):**
+Includes `project`, `node_id`, `kind` (`module | class | function | method | variable`),
+`name`, `qualified_name`, `relative_path`, `revision`, `content_hash`,
+`position_units: "utf16_code_units"`, `selection_range` (`line_base: 0`,
+UTF-16 `start`/`end`), `byte_range` (`SourceRangeModel`), and `matched_by`
+(`definition | module`).
 
 ### GET /graph/source/{node_id:path}
 

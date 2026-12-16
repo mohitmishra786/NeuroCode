@@ -1128,7 +1128,78 @@ Blocked / Deferred (with justification).
   `20f5f7d` (Neo4j DDL serialization), `1e36d7f` (benchmark diagnostics & 10k refusal),
   `694c2dc` (Opt 1 Neo4j UNWIND & chunked ingest), `ed9cc61` (Opt 2 Git index & cache byte cap),
   `773504c` (Opt 3 indexed lookups & collect edges), `557618e` (TreeGraph & Chromium E2E),
-  `d81e50c` (`scripts/benchmark.py` strict mypy types), plus final docs & benchmark artifact commit.
-- **Next milestone:** Phase 8 complete; branch `feat/local-code-intelligence` left unpushed for final review.
+  `d81e50c` (`scripts/benchmark.py` strict mypy types), and `c068456` (Phase 8 docs & results).
+- **Next milestone:** Phase 9 local VS Code extension MVP (completed below).
+
+---
+
+## Phase 9 — Indexing Privacy/Relocation Fixes & Local VS Code Extension MVP
+
+- **Priority:** P0 (Milestone MVP completion)
+- **Status:** Verified
+- **What was implemented:**
+  - **Step 1 (`0dc3d5c`, `5f3f815`) — Private staged chunk ingestion & recovery:**
+    Added explicit `published` (`false` while staging, `true` on atomic publish)
+    and per-attempt `staging_token` CAS guards (`claim_staging_project`,
+    `assert_staging_owner`, `publish_staged_project`, `cleanup_staged_project`,
+    `purge_unpublished_project_children`) on `Neo4jClient` and `ingest.py`.
+    Chunked error handling catches `BaseException` (including
+    `asyncio.CancelledError`), propagates cancellation, keeps unpublished projects
+    invisible across all readers (`list_projects`, `get_root_nodes`, `search_nodes`,
+    `get_node_by_id`, `get_impact_node`, `source_service`, `git_snapshot`,
+    `find_project_for_path`, `WatchService`, WebSocket `connected`), preserves
+    legacy projects lacking `published`, recovers from interrupted cleanup / hard
+    process death to `revision = 1`, prevents concurrent writers from deleting
+    a winner's published graph, and preserves `FakeGraphStore` / mock compatibility
+    (`backend/tests/test_ingest_recovery.py`, 5 tests).
+  - **Step 2 (`9f24298`) — Checkout relocation refresh & watcher isolation:**
+    Distinguished identical content at an identical normalized root (zero Neo4j
+    writes) from changed checkout roots/metadata (`IngestStats.relocated`),
+    refreshing `Project` metadata + `Package.path`/`Module.path` via batched
+    UNWIND updates, bumping revisions on relocation, retiring orphaned watchers
+    via `WatchService.sync_project_watcher`, invalidating cached Git comparisons
+    (`GitComparisonService.invalidate_project`), and preserving old checkouts when
+    relocation fails (`backend/tests/test_checkout_relocation.py`, 5 tests).
+  - **Step 3 (`40ee6c7`) — UTF-16 position-to-symbol lookup & published project revision:**
+    Added `GET /graph/symbol-at-position` (`backend/graph_db/position_service.py`)
+    resolving 0-based UTF-16 coordinates (CRLF, tabs, decorators, nested classes/functions,
+    non-BMP surrogate pairs, exclusive `[start_byte, end_byte)` bounds, module
+    fallback) with Phase 6 revision consistency + SHA-256 verification and added
+    `revision` to `ProjectResponse` (`backend/tests/test_symbol_position_api.py`, 4 tests).
+  - **Steps 4–6 (`0f3897a`) — Local VS Code Extension & VSIX:**
+    Created self-contained `extensions/vscode/` (`dist/extension.js` bundled via
+    `esbuild`, zero backend/DB drivers embedded), strict Workspace Trust enforcement,
+    local `file://` multi-root/nested project resolution with ambiguity prompts,
+    dirty-buffer notice without silent save, generation-based cancellation,
+    WebSocket `/ws` project-scoped stale detection, native Tree View with
+    dependency chains in stored edge direction, revision-locked pagination past
+    100 callers, SHA-256 + `expected_revision`-verified editor navigation, Vitest
+    unit tests (9 tests), real VS Code `1.150.0` Extension Development Host E2E
+    suite (`host-tests/`, 5 tests), and clean `31.1 KB` 6-file local VSIX
+    verified in an isolated profile.
+
+- **Benchmarks & 10,000-file chunk interruption at scale (same machine `macOS-26.6.2-arm64`, 10 CPUs, 16 GiB RAM, disposable `neo4j:5.26-community` `--memory 2g`):**
+  - Baseline comparison reference (`docs/benchmarks/phase8_results.json`, measured at `557618e`, kept intact): empty 10k ingest `23,393.80 ms`, unchanged reindex `5,600.62 ms`, restart noop `1,999.04 ms`, source warm med `7.94 ms`.
+  - Phase 9 re-runs (`0f3897a`):
+    - **Smoke (`phase9_smoke`, 120 files):** exit `0` in `20s`, `status=passed`.
+    - **Full (`phase9_full`, 10,000 files, n=3 parse/link, n=20 warm reads, n=5 impact):** exit `0` in `2m33s`, `status=passed`; `parse_and_link` `2,126.56 ms` (`4,702.44 files/s`, `137.62 MiB` traced), empty ingest **`23,012.08 ms`** (`202` writes, Neo4j `820.9 MiB / 2 GiB`), unchanged reindex **`4,750.72 ms`**, restart noop `1,962.93 ms` / offline `1,747.38 ms`, incremental 8-step + retry **`ref_eq=True`** (Neo4j `944.1 MiB / 2 GiB`), warm root `8.19 ms` (p95 `12.73 ms`), source excerpt warm med `7.28 ms`, hub impact d3 `325.17 ms` (`7` queries).
+    - **10,000-file chunk interruption & recovery at scale:** `CancelledError` on chunk 3 (`3,691.02 ms`, cleanup skipped to simulate hard crash leaving `4,000` staged modules): `published=False`, `revision=0`, reader queries (`list_projects`, `get_root_nodes`, `get_node_by_id`, `get_project_revision`) all exposed `0` / `None`. Fresh client retry recovered to `revision=1` in **`21,064.86 ms`** (`65` reads, `238` writes, `10,000` modules, Neo4j `1.057 GiB / 2 GiB`, Python peak RSS `359.34 MiB`), followed by unchanged no-op reindex in `2,445.59 ms` (`5` reads, `0` writes, `revision=1`).
+
+- **Verification commands & results (sequential runs, zero leaked containers):**
+  - **Backend lint, types & tests:** `(cd backend && .venv/bin/ruff check . ../scripts/workload_generator.py ../scripts/benchmark_suite.py ../scripts/benchmark.py && .venv/bin/mypy . ../scripts/workload_generator.py ../scripts/benchmark_suite.py ../scripts/benchmark.py && .venv/bin/python -m pytest -v -rs)` —
+    `ruff` exit 0, `mypy` exit 0 (**81 source files** including scripts), `pytest` exit 0 (**296 passed**, 0 failed, 0 skipped, 1 `StarletteDeprecationWarning` on httpx, 114.90s; +14 tests over the 282 baseline: `test_ingest_recovery.py` 5, `test_checkout_relocation.py` 5, `test_symbol_position_api.py` 4).
+  - **Frontend install, lint, types, tests & build:** `(cd frontend && npm ci && npm run lint && npm run type-check && npm run test -- --run && npm run build)` —
+    exit 0 (`npm ci`: 307 packages, 1 moderate audit notice, `fsevents@2.3.3` script warning; `vitest`: **20 files, 187 passed** in 2.23s; `vite build`: 502 modules in 414ms).
+  - **Chromium E2E:** `(cd frontend && npm run test:e2e)` — exit 0 in 43s (**56/56 PASS**: `live-graph.mjs` 16/16, `impact-analysis.mjs` 17/17, `git-comparison.mjs` 23/23; existing `DEP0190` Node warnings).
+  - **Phase 4 live script:** `backend/.venv/bin/python scripts/verify_phase4_live.py` — exit 0 in 16s (`PHASE 4 LIVE VERIFICATION: ALL CHECKS PASSED`).
+  - **VS Code extension unit tests, lint, types & build:** `(cd extensions/vscode && npm ci && npm run lint && npm run type-check && npm test && npm run build && npm run build:host-tests)` —
+    exit 0 (**9/9 Vitest unit tests** passed in 504ms; `esbuild` bundle `208.4 KB` dev / `94.6 KB` prod; `tsc --noEmit` & `eslint` clean).
+  - **VS Code Extension Development Host E2E & VSIX packaging:** `(cd extensions/vscode && npm run test:host && npm run package)` —
+    exit 0 (`5/5` real VS Code `1.150.0` Mocha host tests in 4s + `neurocode-local-0.1.0.vsix`, 6 files, `31.1 KB`, also verified activating cleanly in an isolated `--user-data-dir` / `--extensions-dir` profile).
+
+- **Commit SHAs (`c068456..HEAD`):** `0dc3d5c` (Step 1), `9f24298` (Step 2),
+  `40ee6c7` (Step 3), `0f3897a` (Steps 4–6 extension & host tests), `5f3f815`
+  (mock-client compatibility in `ingest.py`), plus final Phase 9 docs commit.
+- **Stopping point:** Local MVP complete; branch `feat/local-code-intelligence` left unpushed.
 
 ---

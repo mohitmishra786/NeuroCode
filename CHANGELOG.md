@@ -10,6 +10,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Phase 9 — Partial Ingest Privacy, Checkout Relocation & Local VS Code Extension:**
+  - Private staged chunk ingestion (`Neo4jClient.claim_staging_project`,
+    `assert_staging_owner`, `publish_staged_project`, `cleanup_staged_project`,
+    and `published = false` filtering across all Neo4j/API/source/watcher/WebSocket
+    readers) so cancelled or interrupted large initial ingests stay invisible,
+    recover cleanly to `revision = 1` on retry, protect legacy projects, and
+    isolate concurrent writers per attempt token.
+  - Checkout relocation detection and refresh (`store_project_index`,
+    `Neo4jClient.bulk_update_module_paths`, `bulk_update_package_paths`,
+    `WatchService.sync_project_watcher`, `GitComparisonService.invalidate_project`)
+    so reindexing identical files from a new root updates ownership, bumps
+    revisions, moves active watchers, isolates superseded roots, and preserves
+    zero Neo4j writes on genuine unchanged same-root reindexes.
+  - `GET /graph/symbol-at-position` (`backend/graph_db/position_service.py`)
+    converting 0-based UTF-16 VS Code positions (CRLF, tabs, decorators,
+    nested symbols, non-BMP surrogate pairs) to canonical indexed symbols with
+    Phase 6 consistency/SHA-256 verification, plus `ProjectResponse.revision` on
+    `GET /graph/projects`.
+  - Self-contained local VS Code extension (`extensions/vscode/`) with native
+    Tree View (`Change Impact`), editor context commands (`Analyze Active Python
+    Symbol`, `Show Callers`, `Show Callees`, `Show Potentially Affected Tests`,
+    `Select Indexed Project`, `Refresh`), revision-locked pagination, dependency
+    path inspection, verified UTF-16 source navigation, Workspace Trust enforcement,
+    WebSocket stale invalidation, Vitest unit tests, real VS Code Extension
+    Development Host E2E tests, local VSIX packaging (`artifacts/*.vsix`), and
+    `docs/VSCODE_EXTENSION.md`.
+
 - **Phase 8 — Benchmarking & Scale Hardening:**
   - Deterministic multi-scale workload generator (`scripts/workload_generator.py`)
     producing exact file counts (`120` smoke, `1,000` medium, `10,000` full) with
