@@ -223,8 +223,9 @@ async def store_project_index(
 
     # --- current stored state ------------------------------------------
     staging_loader = getattr(client, "get_project_staging_state", None)
-    project_state = (
-        await staging_loader(project.id) if callable(staging_loader) else None
+    raw_state = await staging_loader(project.id) if callable(staging_loader) else None
+    project_state: dict[str, Any] | None = (
+        raw_state if isinstance(raw_state, dict) else None
     )
     old_baselines = {
         entry["id"]: entry for entry in await client.get_module_baselines(project.id)
@@ -404,7 +405,7 @@ async def store_project_index(
     if not is_published:
         changed = True
     async with client.graph_update():
-        await client.create_project(project, initial_revision=1, published=True)
+        await client.create_project(project)
         await client.bulk_create_packages(packages)
         await client.link_project_roots(project.id, root_package_ids)
 
