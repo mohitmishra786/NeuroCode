@@ -235,8 +235,12 @@ In the deterministic test fixture (`backend/tests/git_fixture.py`):
 - **Cleanup behavior:** Every snapshot materialization runs inside a
   `tempfile.TemporaryDirectory(prefix="neurocode-git-snap-")` outside watched
   roots and deletes the directory in `finally` on success, error, timeout, and
-  task cancellation. In-memory comparison entries are bounded to 16 entries and
-  evict automatically after 600s.
+  task cancellation. In-memory comparison entries are bounded to 16 entries,
+  64 MiB (`MAX_CACHE_BYTES`) of estimated retained footprint (cached snapshots
+  strip raw file bytes and retain bound symbol locations only), and evict
+  automatically after 600s. Expensive snapshot extraction and comparison stages
+  run under a bounded concurrency semaphore (`MAX_CONCURRENT_COMPARES = 2`), while
+  pagination hits (`comparison_id`) stay lock-free.
 
 ## 10. Reproducible Local Demo
 

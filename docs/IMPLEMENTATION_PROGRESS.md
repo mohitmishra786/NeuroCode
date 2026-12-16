@@ -1025,7 +1025,110 @@ Blocked / Deferred (with justification).
 - **Commit SHAs:** `1fc4c41` (Phase 6 source race), `975785c` (Phase 7 contract
   & fixture), `f66af56` (snapshot extraction), `16972fc` (canonical diff &
   side impact), `b3c325d` (FastAPI endpoints), `896f335` (frontend UI), plus
-  E2E and docs commit.
-- **Next milestone:** Phase 8 benchmarking (not started; stopped after Phase 7).
+  E2E and docs commit (`3640fb8`).
+- **Next milestone:** Phase 8 benchmarking (completed below).
+
+---
+
+## Phase 8 — Benchmarking, Correctness Hardening & Scale Optimization
+
+- **Priority:** P0 (verification & performance hardening)
+- **Status:** Verified
+- **Handoff questions answered (measured on disposable local hardware):**
+  1. **How much work does indexing a 10,000-file Python project require?**
+     On a deterministic `10,000`-file synthetic codebase (`3,385,050 B`, `170,141`
+     lines, `59,029` nodes, `105,641` edges), canonical parse + link takes
+     `2,124.2 ms` median (`4,707.6 files/s`, `137.62 MiB` traced Python peak,
+     `489.5–525.2 MiB` OS RSS). Empty Neo4j ingest (`neo4j:5.26-community`,
+     `--memory 2g`, `358.4 MiB` `ON_HEAP` tx limit) completes in **`23.39 s`**
+     across `62` read queries and `188` batched write queries (`15` bounded
+     transactions, `888.8 MiB / 2 GiB` Neo4j container memory; baseline timed
+     out at `60 s`). An unchanged full reindex completes in **`5.60 s`** (`5`
+     reads, `0` writes), and a no-op restart watcher scan checks all `10,000`
+     files in **`1.999 s`**.
+  2. **How quickly can a developer see the effect of an edit?**
+     Single-file incremental edits at `10,000` files take **`86.0–168.3 ms`**
+     (`341.7 ms` on cold `comment_only`), end-to-end live watcher burst
+     (debounce + edit + Neo4j commit + WebSocket update) completes in
+     **`272.6 ms`**, warm Explorer/Search/Source queries take **`4.52–23.62 ms`**
+     (source excerpt warm median **`7.94 ms`**, p95 **`10.43 ms`**), and
+     depth-1/3/5 hub impact runs in **`63.33 / 273.94 / 327.53 ms`**.
+  3. **Can the graph and Git comparison still be trusted at that scale?**
+     Yes—within documented bounds. After 8 incremental edits, controlled failure
+     and retry, and watcher bursts on the `10,000`-file graph, Neo4j matched a
+     clean reference database cleanly across all **`59,028` nodes** and
+     **`115,396` edges** (`monotone_revisions: True`, zero cross-project edges,
+     zero duplicate IDs). High-degree Git comparisons retain all bounded
+     traversal evidence up to `MAX_TRAVERSAL_NODES = 2,000`, deduplicate per
+     side before slicing, surface `partial`/`truncated` separately from
+     `has_more_*` pages, distinguish `removed_unresolved`/`added_unresolved`
+     from resolution transitions, handle `5,000`-file snapshots in
+     `903 ms + 3.63 s`, and deterministically reject `5,001` (`62.9 ms`) and
+     `10,000` files (`45.8 ms`) with HTTP `413 snapshot_too_large`.
+
+- **What was implemented:**
+  - **Step 1 (`2b93acf`) — Full per-side Git impact aggregation & pagination:**
+    Separated bounded traversal (`analyze_impact_full`) from `100`-item
+    response slicing, deduplicated incoming/affected-test IDs per side before
+    pagination, exposed `evidence_limit`/`evidence_offset`, `total_affected_tests`,
+    `has_more_impact_evidence`, and explicit `partial` flags when traversal caps hit.
+  - **Step 2 (`96537ab`) — Unresolved reference transition verification:**
+    Required opposite-snapshot evidence before labeling `newly_resolved` or
+    `became_unresolved`; emitted `added_unresolved` / `removed_unresolved` with
+    original side locations and UI filter/badge support when evidence is absent
+    or ambiguous.
+  - **Step 3 (`ab137df`) & schema/harness hardening (`20f5f7d`, `1e36d7f`, `d81e50c`):**
+    Added deterministic workload generator (`scripts/workload_generator.py`),
+    repeatable benchmark runner (`scripts/benchmark_suite.py`) using disposable
+    Docker Neo4j containers, serialized schema DDL with transient index retry
+    so `node_name_search` initializes reliably (`32` indexes online), preserved
+    incomplete-run/timeout diagnostics, and cleaned up strict `mypy` types in
+    `scripts/benchmark.py`.
+  - **Steps 4–5 (`694c2dc`, `ed9cc61`, `773504c`, `557618e`) — Measured
+    bottleneck fixes:**
+    - Label-indexed `1,000`-row `UNWIND` batch writes/deletes, bounded fresh
+      ingest chunking (`>2,500` modules / `>25,000` edges, holding `revision=0`
+      until commit + cleanup rollback), and unchanged-reindex skip (`694c2dc`).
+    - Pre-indexed Git snapshot adjacency, off-event-loop diff/impact execution,
+      single-pass CST skip for byte-identical paths, stripped cached file
+      bytes / unreferenced locations, `MAX_CACHE_BYTES = 64 MiB` LRU eviction
+      (`+219.85 MiB -> +6.97 MiB` 18-run RSS delta), and
+      `MAX_CONCURRENT_COMPARES = 2` (`ed9cc61`).
+    - Label-indexed `CALL { ... UNION ALL ... }` point lookups, batched
+      `_apply_project_batch` baselines (`get_module_baselines_by_ids`),
+      lightweight `get_module_content_hashes` + off-thread SHA-256 startup scan,
+      and per-label `collect(...)` in `list_project_edges` (`773504c`).
+    - Per-layout `new dagre.graphlib.Graph()` instance in `TreeGraph.tsx` and
+      high-degree/`Removed unresolved` checks in `frontend/e2e/git-comparison.mjs` (`557618e`).
+  - **Documentation & sanitized artifact:** `docs/BENCHMARKS.md`,
+    `docs/benchmarks/phase8_results.json`, `docs/GIT_COMPARISON.md`,
+    `docs/API.md`, `CHANGELOG.md`, and `docs/IMPLEMENTATION_PROGRESS.md`.
+
+- **Verification commands & results (sequential runs, zero leaked containers):**
+  - **Backend lint, types & tests:** `(cd backend && .venv/bin/ruff check . ../scripts/workload_generator.py ../scripts/benchmark_suite.py ../scripts/benchmark.py && .venv/bin/mypy . ../scripts/workload_generator.py ../scripts/benchmark_suite.py ../scripts/benchmark.py && .venv/bin/python -m pytest -v -rs)` —
+    `ruff` exit 0, `mypy` exit 0 (**77 source files** including scripts),
+    `pytest` exit 0 (**282 passed**, 0 failed, 0 skipped, 1 `StarletteDeprecationWarning` on httpx, 91.77s; includes `tests/test_benchmark_suite.py` and `tests/test_neo4j_schema.py`).
+  - **Frontend install, lint, types, unit tests & build:** `(cd frontend && npm ci && npm run lint && npm run type-check && npm run test -- --run && npm run build)` —
+    all exit 0 (`npm ci`: 307 packages added, 308 audited, 0 vulnerabilities,
+    `fsevents@2.3.3` install-script blocked warning; `vitest`: **20 files, 187 passed** in 2.36s; `vite build`: 502 modules in 407ms).
+  - **Browser E2E:** `(cd frontend && npm run test:e2e)` — exit 0 in 43s
+    (**56/56 PASS checks**: `e2e/live-graph.mjs` **16/16**, `e2e/impact-analysis.mjs` **17/17**, `e2e/git-comparison.mjs` **23/23**; existing `DEP0190` Node warnings).
+  - **Phase 4 live script:** `backend/.venv/bin/python scripts/verify_phase4_live.py` —
+    exit 0 in 19s (`PHASE 4 LIVE VERIFICATION: ALL CHECKS PASSED`).
+  - **CI smoke benchmark:** `backend/.venv/bin/python scripts/benchmark_suite.py smoke --require-neo4j ... --label ci_smoke` —
+    exit 0 in 22s (`status=passed`).
+
+- **Remaining prioritized bottlenecks (see `docs/BENCHMARKS.md` §6):**
+  1. Snapshot temp-directory materialization & dual-thread Python GIL contention during `5,000`-file Git comparisons (`~3.63 s`, `240 ms` loop lag).
+  2. Sequential APFS `path.read_bytes()` during `10,000`-file restart scan (`~2.00 s`).
+  3. Partial reindex batches exceeding `>2,500` changed modules on stock `358.4 MiB` Neo4j heap.
+  4. `get_declaring_importers` linear `declared_imports` scan at `50k+` files.
+
+- **Commit SHAs:** `2b93acf` (Step 1), `96537ab` (Step 2), `ab137df` (Step 3),
+  `20f5f7d` (Neo4j DDL serialization), `1e36d7f` (benchmark diagnostics & 10k refusal),
+  `694c2dc` (Opt 1 Neo4j UNWIND & chunked ingest), `ed9cc61` (Opt 2 Git index & cache byte cap),
+  `773504c` (Opt 3 indexed lookups & collect edges), `557618e` (TreeGraph & Chromium E2E),
+  `d81e50c` (`scripts/benchmark.py` strict mypy types), plus final docs & benchmark artifact commit.
+- **Next milestone:** Phase 8 complete; branch `feat/local-code-intelligence` left unpushed for final review.
 
 ---

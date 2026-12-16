@@ -10,6 +10,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Phase 8 — Benchmarking & Scale Hardening:**
+  - Deterministic multi-scale workload generator (`scripts/workload_generator.py`)
+    producing exact file counts (`120` smoke, `1,000` medium, `10,000` full) with
+    nested packages, aliases, cycles, diamonds, high fan-in/fan-out, companion
+    overlapping-path shadow projects, analytical ground-truth manifests, 8-step +
+    failure/retry edit plans, and Git commits (`small`, `broad`, `high_degree`).
+  - Repeatable benchmark CLI (`scripts/benchmark_suite.py`) supporting `setup`,
+    `smoke`, `run`, `compare`, and `cleanup` over disposable `neo4j:5.26-community`
+    containers, separating read vs write Neo4j queries, Python `tracemalloc` / RSS
+    / container memory, event-loop lag probing, R-7 p95 (`n>=20`), failure
+    diagnostic preservation, and clean-reference graph equality verification.
+  - Step 1 pagination & traversal separation in Git comparisons: `analyze_impact_full`,
+    per-side deduplication before slicing, `evidence_limit`/`evidence_offset`,
+    `total_affected_tests`, `has_more_impact_evidence`, and explicit `partial`
+    flags when bounded traversal caps prevent exact totals.
+  - Step 2 unresolved reference evidence matching (`became_unresolved`,
+    `newly_resolved`, `added_unresolved`, `removed_unresolved`) preserving base
+    locations and UI filters/badges so deleted references never appear as fixed.
+  - Performance documentation and sanitized benchmark results artifact in
+    `docs/BENCHMARKS.md` and `docs/benchmarks/phase8_results.json`.
+
+### Changed & Optimized
+
+- **Batched label-indexed Neo4j ingestion (`backend/graph_db/neo4j_client.py`, `ingest.py`):**
+  - Serialized schema DDL execution with transient index retry so full-text
+    indexes (`node_name_search`) initialize reliably on cold containers.
+  - Switched `bulk_create_packages`, `bulk_create_nodes`, `bulk_create_relationships`,
+    and `bulk_delete_edges` to `1,000`-row `UNWIND` batches with label-indexed `MATCH`,
+    added bounded transaction chunking (`revision=0` staging + rollback cleanup)
+    for fresh ingests >2,500 modules, added an unchanged-reindex skip preserving
+    legacy range backfill, and switched `list_project_edges` to per-label `collect(...)`.
+- **Fast incremental edits, startup catch-up, and source reads (`api/routes/graph.py`, `watcher/service.py`):**
+  - Replaced full-repo baseline loads on single-file edits with batch-scoped
+    `get_module_baselines_by_ids`, added lightweight `get_module_content_hashes`
+    with off-thread hashing for startup scans, and label-indexed `get_node_by_id`
+    and `get_impact_node`.
+- **Bounded Git comparison memory, concurrency, and traversal (`git_compare.py`, `git_service.py`):**
+  - Pre-indexed snapshot adjacency (`structural_children_by_src`, `incoming_by_dst`,
+    `outgoing_by_src`), offloaded diff/impact work off the asyncio event loop,
+    skipped duplicate CST walks on byte-identical files, stripped pinned source
+    bytes / pruned unreferenced locations in cached comparisons, and added
+    `MAX_CACHE_BYTES = 64 MiB` and `MAX_CONCURRENT_COMPARES = 2`.
+- **Frontend layout stability (`TreeGraph.tsx`):** Replaced module-level `dagreGraph`
+  singleton with a per-layout instance so collapsed/removed nodes do not accumulate.
+
+### Added (Earlier Phases)
+
 - **Phase 7 — Git Comparison & Side-Labeled Impact:**
   - Read-only Git and working-tree snapshot extraction (`backend/graph_db/git_snapshot.py`)
     using argument arrays, NUL-delimited paths, batched blob reads, subtree

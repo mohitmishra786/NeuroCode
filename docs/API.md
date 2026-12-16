@@ -573,7 +573,10 @@ Includes `comparison_id`, `expires_in_seconds`, `project`, `mode`,
 `total_incoming`, `total_outgoing`, `total_affected_tests`, `has_more_*`,
 `truncated`, and `partial`), `limits`, `disclaimer`, `limitations`,
 `parent_change_policy`, pagination flags (`has_more_*`,
-`has_more_impact_evidence`), `truncated`, and `partial`.
+`has_more_impact_evidence`), `truncated`, and `partial`. Active sessions are
+bounded per process (`16` entries, `64 MiB` estimated footprint, `600s` TTL,
+max `2` concurrent comparisons); bound historical/working-tree excerpts for
+`POST /graph/git/source` are read on demand using the session's pinned snapshots.
 
 ### POST /graph/git/source
 Read a bounded source excerpt bound to one side of an active `comparison_id`.

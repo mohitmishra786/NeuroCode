@@ -1,0 +1,3243 @@
+{
+  "baseline_commit": "1e36d7fdd5f6456a56366ed4f3e3693a62943948",
+  "optimized_commit": "557618e9e6cb7fc48e72c0c5acd634208288071f",
+  "runs": {
+    "baseline": {
+      "smoke_120": {
+        "schema_version": 1,
+        "status": "passed",
+        "metadata": {
+          "commit": "1e36d7fdd5f6456a56366ed4f3e3693a62943948",
+          "dirty": true,
+          "timestamp_utc": "2026-12-15T12:38:10.717259+00:00",
+          "os": "macOS-26.6.2-arm64-arm-64bit",
+          "machine": "arm64",
+          "cpu_count": 10,
+          "total_ram_gib": 16.0,
+          "python_version": "3.11.17",
+          "node_version": "v26.12.0",
+          "neo4j_image": "neo4j:5.26-community",
+          "command": "scripts/benchmark_suite.py smoke --require-neo4j --out-dir <HOME>/.gemini/antigravity-cli/brain/abd154e5-62c8-4671-b360-edbd20742fce/scratch/bench_baseline --label baseline_smoke_120",
+          "resource_config": {
+            "neo4j_memory_limit": "2g",
+            "repetitions": 3,
+            "explorer_warm_runs": 20,
+            "max_stage_seconds": 300.0
+          }
+        },
+        "workload": {
+          "preset": "smoke",
+          "seed": 42,
+          "file_count": 120,
+          "project_key": "bench",
+          "content_digest": "f88eaa55762b258cd1bd0c958c03a1e0fcf38e42d03f0bf477ec73935e742adb",
+          "total_bytes": 33378,
+          "total_lines": 1590,
+          "initializer_count": 20,
+          "expected_nodes": {
+            "Package": 20,
+            "Module": 120,
+            "Class": 86,
+            "Function": 270,
+            "Variable": 85
+          },
+          "expected_edges": {
+            "CONTAINS": 494,
+            "DEFINES": 85,
+            "IMPORTS": 296,
+            "CALLS": 210,
+            "INHERITS": 22
+          },
+          "expected_unresolved_calls": 5,
+          "expected_unresolved_imports": 1
+        },
+        "stages": {
+          "parse_and_link": {
+            "status": "passed",
+            "files_processed": 120,
+            "bytes_processed": 33378,
+            "node_counts": {
+              "Package": 20,
+              "Module": 120,
+              "Class": 86,
+              "Function": 270,
+              "Variable": 85
+            },
+            "edge_counts": {
+              "CALLS": 210,
+              "CONTAINS": 494,
+              "DEFINES": 85,
+              "IMPORTS": 296,
+              "INHERITS": 22
+            },
+            "parse_errors": 0,
+            "correctness_matches_manifest": true,
+            "discover": {
+              "count": 3,
+              "samples_ms": [
+                7.606,
+                7.401,
+                7.357
+              ],
+              "min_ms": 7.357,
+              "median_ms": 7.401,
+              "mean_ms": 7.455,
+              "max_ms": 7.606,
+              "stdev_ms": 0.132,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "parse": {
+              "count": 3,
+              "samples_ms": [
+                9.4,
+                9.157,
+                9.248
+              ],
+              "min_ms": 9.157,
+              "median_ms": 9.248,
+              "mean_ms": 9.269,
+              "max_ms": 9.4,
+              "stdev_ms": 0.123,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "link": {
+              "count": 3,
+              "samples_ms": [
+                4.526,
+                4.35,
+                3.927
+              ],
+              "min_ms": 3.927,
+              "median_ms": 4.35,
+              "mean_ms": 4.268,
+              "max_ms": 4.526,
+              "stdev_ms": 0.308,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "hash_tree": {
+              "count": 3,
+              "samples_ms": [
+                1.618,
+                1.593,
+                1.514
+              ],
+              "min_ms": 1.514,
+              "median_ms": 1.593,
+              "mean_ms": 1.575,
+              "max_ms": 1.618,
+              "stdev_ms": 0.055,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "total": {
+              "count": 3,
+              "samples_ms": [
+                23.15,
+                22.502,
+                22.046
+              ],
+              "min_ms": 22.046,
+              "median_ms": 22.502,
+              "mean_ms": 22.566,
+              "max_ms": 23.15,
+              "stdev_ms": 0.555,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "throughput_files_per_sec": 5332.97,
+            "throughput_mib_per_sec": 1.415,
+            "peak_python_traced_mib": 1.43,
+            "python_rss_mib": 96.3,
+            "python_peak_rss_mib": 96.3
+          },
+          "ingest_and_reindex": {
+            "status": "passed",
+            "empty_ingest_ms": 3646.749,
+            "empty_ingest_queries": {
+              "read_queries": 25,
+              "write_queries": 1790,
+              "write_transactions": 1,
+              "revision": 1
+            },
+            "unchanged_reindex_ms": 2276.216,
+            "unchanged_reindex_queries": {
+              "read_queries": 5,
+              "write_queries": 1690,
+              "write_transactions": 1,
+              "revision": 1
+            },
+            "neo4j_mem": "563.3MiB / 2GiB",
+            "python_rss_mib": 109.8
+          },
+          "explorer_and_source": {
+            "root": {
+              "cold_ms": 117.031,
+              "warm_median_ms": 1.927,
+              "warm_p95_ms": 2.913,
+              "warm_count": 20,
+              "p95_estimator": "R-7 linear interpolation (n>=20)",
+              "payload_bytes": 539
+            },
+            "expand": {
+              "cold_ms": 42.832,
+              "warm_median_ms": 2.84,
+              "warm_p95_ms": 5.051,
+              "warm_count": 20,
+              "p95_estimator": "R-7 linear interpolation (n>=20)",
+              "payload_bytes": 1948
+            },
+            "search": {
+              "cold_ms": 66.565,
+              "warm_median_ms": 4.894,
+              "warm_p95_ms": 12.158,
+              "warm_count": 20,
+              "p95_estimator": "R-7 linear interpolation (n>=20)",
+              "payload_bytes": 226
+            },
+            "source_excerpt": {
+              "cold_ms": 56.306,
+              "warm_median_ms": 6.386,
+              "warm_p95_ms": 9.564,
+              "warm_count": 20,
+              "p95_estimator": "R-7 linear interpolation (n>=20)",
+              "payload_bytes": 581
+            },
+            "status": "passed"
+          },
+          "impact": {
+            "status": "passed",
+            "probes": {
+              "leaf": {
+                "node_id": "bench::probes/pkg_a/leaf.py::leaf_op",
+                "correctness_ok": true,
+                "depths": {
+                  "depth_1": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        87.71,
+                        6.986,
+                        6.928,
+                        6.696,
+                        9.445
+                      ],
+                      "min_ms": 6.696,
+                      "median_ms": 6.986,
+                      "mean_ms": 23.553,
+                      "max_ms": 87.71,
+                      "stdev_ms": 35.882,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 2,
+                    "total_outgoing": 0,
+                    "affected_tests": 0,
+                    "truncated": false,
+                    "median_queries": 5
+                  },
+                  "depth_3": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        36.901,
+                        11.167,
+                        10.139,
+                        9.801,
+                        12.966
+                      ],
+                      "min_ms": 9.801,
+                      "median_ms": 11.167,
+                      "mean_ms": 16.195,
+                      "max_ms": 36.901,
+                      "stdev_ms": 11.641,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 6,
+                    "total_outgoing": 0,
+                    "affected_tests": 2,
+                    "truncated": false,
+                    "median_queries": 7
+                  },
+                  "depth_5": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        23.358,
+                        12.448,
+                        12.124,
+                        10.117,
+                        10.178
+                      ],
+                      "min_ms": 10.117,
+                      "median_ms": 12.124,
+                      "mean_ms": 13.645,
+                      "max_ms": 23.358,
+                      "stdev_ms": 5.535,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 6,
+                    "total_outgoing": 0,
+                    "affected_tests": 2,
+                    "truncated": false,
+                    "median_queries": 8
+                  }
+                }
+              },
+              "hub": {
+                "node_id": "bench::probes/hub/hub_core.py::hub_target",
+                "correctness_ok": true,
+                "depths": {
+                  "depth_1": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        16.244,
+                        12.876,
+                        12.004,
+                        10.052,
+                        11.064
+                      ],
+                      "min_ms": 10.052,
+                      "median_ms": 12.004,
+                      "mean_ms": 12.448,
+                      "max_ms": 16.244,
+                      "stdev_ms": 2.369,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 34,
+                    "total_outgoing": 0,
+                    "affected_tests": 4,
+                    "truncated": false,
+                    "median_queries": 5
+                  },
+                  "depth_3": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        57.247,
+                        20.527,
+                        17.973,
+                        17.794,
+                        20.03
+                      ],
+                      "min_ms": 17.794,
+                      "median_ms": 20.03,
+                      "mean_ms": 26.714,
+                      "max_ms": 57.247,
+                      "stdev_ms": 17.111,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 51,
+                    "total_outgoing": 0,
+                    "affected_tests": 6,
+                    "truncated": false,
+                    "median_queries": 7
+                  },
+                  "depth_5": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        50.164,
+                        24.635,
+                        24.105,
+                        24.65,
+                        25.368
+                      ],
+                      "min_ms": 24.105,
+                      "median_ms": 24.65,
+                      "mean_ms": 29.784,
+                      "max_ms": 50.164,
+                      "stdev_ms": 11.401,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 71,
+                    "total_outgoing": 0,
+                    "affected_tests": 8,
+                    "truncated": false,
+                    "median_queries": 9
+                  }
+                }
+              },
+              "cycle": {
+                "node_id": "bench::probes/cycle/node_a.py::cycle_a",
+                "correctness_ok": true,
+                "depths": {
+                  "depth_1": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        5.807,
+                        5.654,
+                        5.436,
+                        5.366,
+                        5.318
+                      ],
+                      "min_ms": 5.318,
+                      "median_ms": 5.436,
+                      "mean_ms": 5.516,
+                      "max_ms": 5.807,
+                      "stdev_ms": 0.207,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 2,
+                    "total_outgoing": 1,
+                    "affected_tests": 0,
+                    "truncated": false,
+                    "median_queries": 5
+                  },
+                  "depth_3": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        34.882,
+                        10.188,
+                        9.661,
+                        9.485,
+                        9.688
+                      ],
+                      "min_ms": 9.485,
+                      "median_ms": 9.688,
+                      "mean_ms": 14.781,
+                      "max_ms": 34.882,
+                      "stdev_ms": 11.24,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 5,
+                    "total_outgoing": 2,
+                    "affected_tests": 0,
+                    "truncated": false,
+                    "median_queries": 9
+                  },
+                  "depth_5": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        35.785,
+                        11.051,
+                        10.106,
+                        10.536,
+                        9.988
+                      ],
+                      "min_ms": 9.988,
+                      "median_ms": 10.536,
+                      "mean_ms": 15.493,
+                      "max_ms": 35.785,
+                      "stdev_ms": 11.351,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 5,
+                    "total_outgoing": 2,
+                    "affected_tests": 0,
+                    "truncated": false,
+                    "median_queries": 10
+                  }
+                }
+              },
+              "diamond": {
+                "node_id": "bench::probes/diamond/base.py::diamond_base",
+                "correctness_ok": true,
+                "depths": {
+                  "depth_1": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        5.5,
+                        5.239,
+                        5.317,
+                        5.268,
+                        5.43
+                      ],
+                      "min_ms": 5.239,
+                      "median_ms": 5.317,
+                      "mean_ms": 5.351,
+                      "max_ms": 5.5,
+                      "stdev_ms": 0.111,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 4,
+                    "total_outgoing": 0,
+                    "affected_tests": 0,
+                    "truncated": false,
+                    "median_queries": 5
+                  },
+                  "depth_3": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        13.848,
+                        8.262,
+                        8.473,
+                        8.229,
+                        8.517
+                      ],
+                      "min_ms": 8.229,
+                      "median_ms": 8.473,
+                      "mean_ms": 9.466,
+                      "max_ms": 13.848,
+                      "stdev_ms": 2.453,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 8,
+                    "total_outgoing": 0,
+                    "affected_tests": 2,
+                    "truncated": false,
+                    "median_queries": 7
+                  },
+                  "depth_5": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        9.083,
+                        11.208,
+                        9.108,
+                        8.961,
+                        8.597
+                      ],
+                      "min_ms": 8.597,
+                      "median_ms": 9.083,
+                      "mean_ms": 9.392,
+                      "max_ms": 11.208,
+                      "stdev_ms": 1.036,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 8,
+                    "total_outgoing": 0,
+                    "affected_tests": 2,
+                    "truncated": false,
+                    "median_queries": 8
+                  }
+                }
+              }
+            },
+            "hub_node_id": "bench::probes/hub/hub_core.py::hub_target"
+          },
+          "restart_catchup": {
+            "status": "passed",
+            "noop_scan_ms": 49.177,
+            "noop_revision": 1,
+            "offline_edit_scan_ms": 309.675,
+            "offline_edit_revision": 2,
+            "offline_edit_queries": 29,
+            "python_rss_mib": 109.33
+          },
+          "incremental_updates": {
+            "status": "passed",
+            "steps": [
+              {
+                "name": "comment_only",
+                "status": "completed",
+                "files_updated": 1,
+                "revision": 3,
+                "duration_ms": 113.896,
+                "read_queries": 7,
+                "write_queries": 23,
+                "write_transactions": 1
+              },
+              {
+                "name": "leaf_body",
+                "status": "completed",
+                "files_updated": 1,
+                "revision": 4,
+                "duration_ms": 70.721,
+                "read_queries": 7,
+                "write_queries": 23,
+                "write_transactions": 1
+              },
+              {
+                "name": "shared_dependency",
+                "status": "completed",
+                "files_updated": 1,
+                "revision": 5,
+                "duration_ms": 55.575,
+                "read_queries": 7,
+                "write_queries": 15,
+                "write_transactions": 1
+              },
+              {
+                "name": "add_missing_module",
+                "status": "completed",
+                "files_updated": 2,
+                "revision": 6,
+                "duration_ms": 154.39,
+                "read_queries": 8,
+                "write_queries": 20,
+                "write_transactions": 1
+              },
+              {
+                "name": "delete_file",
+                "status": "completed",
+                "files_updated": 1,
+                "revision": 7,
+                "duration_ms": 89.027,
+                "read_queries": 5,
+                "write_queries": 10,
+                "write_transactions": 1
+              },
+              {
+                "name": "rename_file",
+                "status": "completed",
+                "files_updated": 2,
+                "revision": 8,
+                "duration_ms": 97.412,
+                "read_queries": 7,
+                "write_queries": 13,
+                "write_transactions": 1
+              },
+              {
+                "name": "package_init_change",
+                "status": "completed",
+                "files_updated": 1,
+                "revision": 9,
+                "duration_ms": 56.616,
+                "read_queries": 6,
+                "write_queries": 10,
+                "write_transactions": 1
+              },
+              {
+                "name": "burst_edits",
+                "status": "completed",
+                "files_updated": 10,
+                "revision": 10,
+                "duration_ms": 472.513,
+                "read_queries": 16,
+                "write_queries": 277,
+                "write_transactions": 1
+              }
+            ],
+            "controlled_failure_status": "incomplete",
+            "controlled_failure_preserved_revision": true,
+            "retry_step": {
+              "name": "controlled_failure_retry",
+              "status": "completed",
+              "files_updated": 1,
+              "revision": 11,
+              "duration_ms": 115.583,
+              "read_queries": 7,
+              "write_queries": 23,
+              "write_transactions": 1
+            },
+            "watcher_burst": {
+              "ok": true,
+              "duration_ms": 226.909,
+              "broadcast_count": 1,
+              "last_revision": 12
+            },
+            "monotone_revisions": true,
+            "matches_clean_reference_graph": true,
+            "reference_node_count": 580,
+            "reference_edge_count": 1190,
+            "neo4j_mem": "638.1MiB / 2GiB"
+          },
+          "neo4j_readiness_ms": 3966.06,
+          "git_comparison": {
+            "limits_verified": {
+              "max_files": 5000,
+              "max_file_bytes": 1048576,
+              "max_total_bytes": 52428800
+            },
+            "eligible_comparisons": {
+              "small": {
+                "status": "passed",
+                "extract_ms": 88.643,
+                "compare_and_impact_ms": 117.156,
+                "serialize_ms": 0.074,
+                "api_page1_ms": 148.847,
+                "api_page2_ms": 0.018,
+                "bound_source_ms": 7.232,
+                "payload_bytes": 18805,
+                "event_loop_max_lag_ms": 22.43,
+                "impacted_base_count": 6,
+                "impacted_target_count": 6,
+                "page2_evidence_offset": 25
+              },
+              "broad": {
+                "status": "passed",
+                "extract_ms": 59.663,
+                "compare_and_impact_ms": 113.63,
+                "serialize_ms": 0.186,
+                "api_page1_ms": 170.965,
+                "api_page2_ms": 0.058,
+                "bound_source_ms": 7.681,
+                "payload_bytes": 111436,
+                "event_loop_max_lag_ms": 11.53,
+                "impacted_base_count": 6,
+                "impacted_target_count": 6,
+                "page2_evidence_offset": 25
+              },
+              "high_degree": {
+                "status": "passed",
+                "extract_ms": 58.776,
+                "compare_and_impact_ms": 99.896,
+                "serialize_ms": 0.338,
+                "api_page1_ms": 171.405,
+                "api_page2_ms": 0.067,
+                "bound_source_ms": 7.804,
+                "payload_bytes": 212469,
+                "event_loop_max_lag_ms": 6.61,
+                "impacted_base_count": 56,
+                "impacted_target_count": 56,
+                "page2_evidence_offset": 25
+              }
+            },
+            "boundary_checks": {},
+            "over_limit_refusals": {},
+            "cache_retention": {
+              "cached_entries_capped_at": 16,
+              "rss_before_mib": 114.59,
+              "rss_after_18_runs_mib": 136.08,
+              "rss_after_clear_mib": 136.08
+            },
+            "status": "passed"
+          }
+        }
+      },
+      "medium_1000": {
+        "schema_version": 1,
+        "status": "failed",
+        "metadata": {
+          "commit": "1e36d7fdd5f6456a56366ed4f3e3693a62943948",
+          "dirty": true,
+          "timestamp_utc": "2026-12-15T12:40:49.058714+00:00",
+          "os": "macOS-26.6.2-arm64-arm-64bit",
+          "machine": "arm64",
+          "cpu_count": 10,
+          "total_ram_gib": 16.0,
+          "python_version": "3.11.17",
+          "node_version": "v26.12.0",
+          "neo4j_image": "neo4j:5.26-community",
+          "command": "scripts/benchmark_suite.py run --preset medium --require-neo4j --with-git-boundary --max-stage-seconds 180 --out-dir <HOME>/.gemini/antigravity-cli/brain/abd154e5-62c8-4671-b360-edbd20742fce/scratch/bench_baseline --label baseline_medium_1000",
+          "resource_config": {
+            "neo4j_memory_limit": "2g",
+            "repetitions": 3,
+            "explorer_warm_runs": 20,
+            "max_stage_seconds": 180.0
+          }
+        },
+        "workload": {
+          "preset": "medium",
+          "seed": 42,
+          "file_count": 1000,
+          "project_key": "bench",
+          "content_digest": "d02a41781d96ccad855fa2b9e3093ef9acae0120b7835143e915b8e8b24e09bb",
+          "total_bytes": 325947,
+          "total_lines": 16165,
+          "initializer_count": 68,
+          "expected_nodes": {
+            "Package": 68,
+            "Module": 1000,
+            "Class": 918,
+            "Function": 2766,
+            "Variable": 917
+          },
+          "expected_edges": {
+            "CONTAINS": 4750,
+            "DEFINES": 917,
+            "IMPORTS": 2472,
+            "CALLS": 1922,
+            "INHERITS": 230
+          },
+          "expected_unresolved_calls": 46,
+          "expected_unresolved_imports": 1
+        },
+        "stages": {
+          "parse_and_link": {
+            "status": "passed",
+            "files_processed": 1000,
+            "bytes_processed": 325947,
+            "node_counts": {
+              "Package": 68,
+              "Module": 1000,
+              "Class": 918,
+              "Function": 2766,
+              "Variable": 917
+            },
+            "edge_counts": {
+              "CALLS": 1922,
+              "CONTAINS": 4750,
+              "DEFINES": 917,
+              "IMPORTS": 2472,
+              "INHERITS": 230
+            },
+            "parse_errors": 0,
+            "correctness_matches_manifest": true,
+            "discover": {
+              "count": 3,
+              "samples_ms": [
+                40.416,
+                38.89,
+                39.401
+              ],
+              "min_ms": 38.89,
+              "median_ms": 39.401,
+              "mean_ms": 39.569,
+              "max_ms": 40.416,
+              "stdev_ms": 0.777,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "parse": {
+              "count": 3,
+              "samples_ms": [
+                99.198,
+                101.47,
+                102.615
+              ],
+              "min_ms": 99.198,
+              "median_ms": 101.47,
+              "mean_ms": 101.094,
+              "max_ms": 102.615,
+              "stdev_ms": 1.739,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "link": {
+              "count": 3,
+              "samples_ms": [
+                47.297,
+                53.236,
+                36.737
+              ],
+              "min_ms": 36.737,
+              "median_ms": 47.297,
+              "mean_ms": 45.757,
+              "max_ms": 53.236,
+              "stdev_ms": 8.357,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "hash_tree": {
+              "count": 3,
+              "samples_ms": [
+                15.734,
+                16.288,
+                15.65
+              ],
+              "min_ms": 15.65,
+              "median_ms": 15.734,
+              "mean_ms": 15.891,
+              "max_ms": 16.288,
+              "stdev_ms": 0.347,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "total": {
+              "count": 3,
+              "samples_ms": [
+                202.646,
+                209.884,
+                194.403
+              ],
+              "min_ms": 194.403,
+              "median_ms": 202.646,
+              "mean_ms": 202.311,
+              "max_ms": 209.884,
+              "stdev_ms": 7.746,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "throughput_files_per_sec": 4934.71,
+            "throughput_mib_per_sec": 1.534,
+            "peak_python_traced_mib": 12.93,
+            "python_rss_mib": 133.59,
+            "python_peak_rss_mib": 133.59
+          },
+          "ingest_and_reindex": {
+            "status": "failed",
+            "empty_ingest_ms": 39600.575,
+            "empty_ingest_queries": {
+              "read_queries": 73,
+              "write_queries": 16894,
+              "write_transactions": 1,
+              "revision": 1
+            },
+            "neo4j_mem": "818.2MiB / 2GiB",
+            "python_rss_mib": 244.67,
+            "failed_substep": "unchanged_reindex",
+            "error": "ClientError: {neo4j_code: Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration} {message: The transaction has been terminated. Retry your operation in a new transaction, and you should see a successful result. The transaction has not completed within the timeout specified at its start by the client. You may want to retry with a longer timeout. } {gql_status: 50N42} {gql_status_description: error: general processing exception - unexpected error. Unexpected error has occurred. See debug log for details.}"
+          },
+          "explorer_and_source": {
+            "status": "blocked",
+            "blocked_by": "ingest_and_reindex.unchanged_reindex"
+          },
+          "impact": {
+            "status": "blocked",
+            "blocked_by": "ingest_and_reindex.unchanged_reindex"
+          },
+          "restart_catchup": {
+            "status": "blocked",
+            "blocked_by": "ingest_and_reindex.unchanged_reindex"
+          },
+          "incremental_updates": {
+            "status": "blocked",
+            "blocked_by": "ingest_and_reindex.unchanged_reindex"
+          },
+          "neo4j_readiness_ms": 3977.63,
+          "git_comparison": {
+            "limits_verified": {
+              "max_files": 5000,
+              "max_file_bytes": 1048576,
+              "max_total_bytes": 52428800
+            },
+            "eligible_comparisons": {
+              "small": {
+                "status": "passed",
+                "extract_ms": 330.327,
+                "compare_and_impact_ms": 890.086,
+                "serialize_ms": 0.098,
+                "api_page1_ms": 1099.25,
+                "api_page2_ms": 0.023,
+                "bound_source_ms": 17.213,
+                "payload_bytes": 18809,
+                "event_loop_max_lag_ms": 50.42,
+                "impacted_base_count": 6,
+                "impacted_target_count": 6,
+                "page2_evidence_offset": 25
+              },
+              "broad": {
+                "status": "passed",
+                "extract_ms": 159.68,
+                "compare_and_impact_ms": 947.161,
+                "serialize_ms": 0.232,
+                "api_page1_ms": 1181.339,
+                "api_page2_ms": 0.06,
+                "bound_source_ms": 17.929,
+                "payload_bytes": 110278,
+                "event_loop_max_lag_ms": 57.04,
+                "impacted_base_count": 6,
+                "impacted_target_count": 6,
+                "page2_evidence_offset": 25
+              },
+              "high_degree": {
+                "status": "passed",
+                "extract_ms": 160.09,
+                "compare_and_impact_ms": 976.687,
+                "serialize_ms": 0.58,
+                "api_page1_ms": 1167.063,
+                "api_page2_ms": 0.063,
+                "bound_source_ms": 16.283,
+                "payload_bytes": 315121,
+                "event_loop_max_lag_ms": 69.94,
+                "impacted_base_count": 108,
+                "impacted_target_count": 108,
+                "page2_evidence_offset": 25
+              }
+            },
+            "boundary_checks": {
+              "5000_files": {
+                "status": "passed",
+                "extract_ms": 962.433,
+                "compare_ms": 4879.805,
+                "event_loop_max_lag_ms": 230.07,
+                "symbols_modified": 2
+              }
+            },
+            "over_limit_refusals": {
+              "5001_files": {
+                "status": "passed",
+                "http_status": 413,
+                "error_code": "snapshot_too_large",
+                "refusal_latency_ms": 84.409
+              }
+            },
+            "cache_retention": {
+              "cached_entries_capped_at": 16,
+              "rss_before_mib": 230.48,
+              "rss_after_18_runs_mib": 450.33,
+              "rss_after_clear_mib": 450.33
+            },
+            "status": "passed"
+          }
+        }
+      },
+      "full_10000": {
+        "schema_version": 1,
+        "status": "failed",
+        "metadata": {
+          "commit": "1e36d7fdd5f6456a56366ed4f3e3693a62943948",
+          "dirty": true,
+          "timestamp_utc": "2026-12-15T12:42:31.487771+00:00",
+          "os": "macOS-26.6.2-arm64-arm-64bit",
+          "machine": "arm64",
+          "cpu_count": 10,
+          "total_ram_gib": 16.0,
+          "python_version": "3.11.17",
+          "node_version": "v26.12.0",
+          "neo4j_image": "neo4j:5.26-community",
+          "command": "scripts/benchmark_suite.py run --preset full --require-neo4j --max-stage-seconds 180 --out-dir <HOME>/.gemini/antigravity-cli/brain/abd154e5-62c8-4671-b360-edbd20742fce/scratch/bench_baseline --label baseline_full_10000",
+          "resource_config": {
+            "neo4j_memory_limit": "2g",
+            "repetitions": 3,
+            "explorer_warm_runs": 20,
+            "max_stage_seconds": 180.0
+          }
+        },
+        "workload": {
+          "preset": "full",
+          "seed": 42,
+          "file_count": 10000,
+          "project_key": "bench",
+          "content_digest": "496b59a953ed3c9f7ae45156f4a47043c947823cf0a82ca19bba2287fc9ffe4e",
+          "total_bytes": 3385050,
+          "total_lines": 170141,
+          "initializer_count": 228,
+          "expected_nodes": {
+            "Package": 228,
+            "Module": 10000,
+            "Class": 9758,
+            "Function": 29286,
+            "Variable": 9757
+          },
+          "expected_edges": {
+            "CONTAINS": 49270,
+            "DEFINES": 9757,
+            "IMPORTS": 24572,
+            "CALLS": 19602,
+            "INHERITS": 2440
+          },
+          "expected_unresolved_calls": 488,
+          "expected_unresolved_imports": 1
+        },
+        "stages": {
+          "parse_and_link": {
+            "status": "passed",
+            "files_processed": 10000,
+            "bytes_processed": 3385050,
+            "node_counts": {
+              "Package": 228,
+              "Module": 10000,
+              "Class": 9758,
+              "Function": 29286,
+              "Variable": 9757
+            },
+            "edge_counts": {
+              "CALLS": 19602,
+              "CONTAINS": 49270,
+              "DEFINES": 9757,
+              "IMPORTS": 24572,
+              "INHERITS": 2440
+            },
+            "parse_errors": 0,
+            "correctness_matches_manifest": true,
+            "discover": {
+              "count": 3,
+              "samples_ms": [
+                357.395,
+                303.568,
+                304.018
+              ],
+              "min_ms": 303.568,
+              "median_ms": 304.018,
+              "mean_ms": 321.66,
+              "max_ms": 357.395,
+              "stdev_ms": 30.948,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "parse": {
+              "count": 3,
+              "samples_ms": [
+                1135.446,
+                1136.059,
+                1128.928
+              ],
+              "min_ms": 1128.928,
+              "median_ms": 1135.446,
+              "mean_ms": 1133.478,
+              "max_ms": 1136.059,
+              "stdev_ms": 3.952,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "link": {
+              "count": 3,
+              "samples_ms": [
+                480.916,
+                511.926,
+                524.708
+              ],
+              "min_ms": 480.916,
+              "median_ms": 511.926,
+              "mean_ms": 505.85,
+              "max_ms": 524.708,
+              "stdev_ms": 22.519,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "hash_tree": {
+              "count": 3,
+              "samples_ms": [
+                168.656,
+                168.627,
+                166.169
+              ],
+              "min_ms": 166.169,
+              "median_ms": 168.627,
+              "mean_ms": 167.817,
+              "max_ms": 168.656,
+              "stdev_ms": 1.428,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "total": {
+              "count": 3,
+              "samples_ms": [
+                2142.414,
+                2120.18,
+                2123.823
+              ],
+              "min_ms": 2120.18,
+              "median_ms": 2123.823,
+              "mean_ms": 2128.805,
+              "max_ms": 2142.414,
+              "stdev_ms": 11.925,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "throughput_files_per_sec": 4708.49,
+            "throughput_mib_per_sec": 1.52,
+            "peak_python_traced_mib": 137.62,
+            "python_rss_mib": 489.56,
+            "python_peak_rss_mib": 525.23
+          },
+          "ingest_and_reindex": {
+            "status": "failed",
+            "failed_substep": "empty_ingest",
+            "error": "ClientError: {neo4j_code: Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration} {message: The transaction has been terminated. Retry your operation in a new transaction, and you should see a successful result. The transaction has not completed within the timeout specified at its start by the client. You may want to retry with a longer timeout. } {gql_status: 50N42} {gql_status_description: error: general processing exception - unexpected error. Unexpected error has occurred. See debug log for details.}",
+            "neo4j_mem": "970.6MiB / 2GiB",
+            "python_rss_mib": 585.73
+          },
+          "explorer_and_source": {
+            "status": "blocked",
+            "blocked_by": "ingest_and_reindex.empty_ingest"
+          },
+          "impact": {
+            "status": "blocked",
+            "blocked_by": "ingest_and_reindex.empty_ingest"
+          },
+          "restart_catchup": {
+            "status": "blocked",
+            "blocked_by": "ingest_and_reindex.empty_ingest"
+          },
+          "incremental_updates": {
+            "status": "blocked",
+            "blocked_by": "ingest_and_reindex.empty_ingest"
+          },
+          "neo4j_readiness_ms": 4010.53,
+          "git_comparison": {
+            "limits_verified": {
+              "max_files": 5000,
+              "max_file_bytes": 1048576,
+              "max_total_bytes": 52428800
+            },
+            "eligible_comparisons": {},
+            "boundary_checks": {},
+            "over_limit_refusals": {
+              "10000_files": {
+                "status": "passed",
+                "http_status": 413,
+                "error_code": "snapshot_too_large",
+                "refusal_latency_ms": 55.92
+              }
+            },
+            "status": "passed"
+          }
+        }
+      }
+    },
+    "optimized": {
+      "smoke_120": {
+        "schema_version": 1,
+        "status": "passed",
+        "metadata": {
+          "commit": "557618e9e6cb7fc48e72c0c5acd634208288071f",
+          "dirty": true,
+          "timestamp_utc": "2026-12-15T13:25:48.139093+00:00",
+          "os": "macOS-26.6.2-arm64-arm-64bit",
+          "machine": "arm64",
+          "cpu_count": 10,
+          "total_ram_gib": 16.0,
+          "python_version": "3.11.17",
+          "node_version": "v26.12.0",
+          "neo4j_image": "neo4j:5.26-community",
+          "command": "scripts/benchmark_suite.py smoke --require-neo4j --out-dir <HOME>/.gemini/antigravity-cli/brain/abd154e5-62c8-4671-b360-edbd20742fce/scratch/bench_final --label final_smoke_120",
+          "resource_config": {
+            "neo4j_memory_limit": "2g",
+            "repetitions": 3,
+            "explorer_warm_runs": 20,
+            "max_stage_seconds": 300.0
+          }
+        },
+        "workload": {
+          "preset": "smoke",
+          "seed": 42,
+          "file_count": 120,
+          "project_key": "bench",
+          "content_digest": "f88eaa55762b258cd1bd0c958c03a1e0fcf38e42d03f0bf477ec73935e742adb",
+          "total_bytes": 33378,
+          "total_lines": 1590,
+          "initializer_count": 20,
+          "expected_nodes": {
+            "Package": 20,
+            "Module": 120,
+            "Class": 86,
+            "Function": 270,
+            "Variable": 85
+          },
+          "expected_edges": {
+            "CONTAINS": 494,
+            "DEFINES": 85,
+            "IMPORTS": 296,
+            "CALLS": 210,
+            "INHERITS": 22
+          },
+          "expected_unresolved_calls": 5,
+          "expected_unresolved_imports": 1
+        },
+        "stages": {
+          "parse_and_link": {
+            "status": "passed",
+            "files_processed": 120,
+            "bytes_processed": 33378,
+            "node_counts": {
+              "Package": 20,
+              "Module": 120,
+              "Class": 86,
+              "Function": 270,
+              "Variable": 85
+            },
+            "edge_counts": {
+              "CALLS": 210,
+              "CONTAINS": 494,
+              "DEFINES": 85,
+              "IMPORTS": 296,
+              "INHERITS": 22
+            },
+            "parse_errors": 0,
+            "correctness_matches_manifest": true,
+            "discover": {
+              "count": 3,
+              "samples_ms": [
+                8.049,
+                7.643,
+                7.625
+              ],
+              "min_ms": 7.625,
+              "median_ms": 7.643,
+              "mean_ms": 7.772,
+              "max_ms": 8.049,
+              "stdev_ms": 0.24,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "parse": {
+              "count": 3,
+              "samples_ms": [
+                9.843,
+                9.344,
+                9.266
+              ],
+              "min_ms": 9.266,
+              "median_ms": 9.344,
+              "mean_ms": 9.484,
+              "max_ms": 9.843,
+              "stdev_ms": 0.313,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "link": {
+              "count": 3,
+              "samples_ms": [
+                4.639,
+                4.503,
+                4.434
+              ],
+              "min_ms": 4.434,
+              "median_ms": 4.503,
+              "mean_ms": 4.525,
+              "max_ms": 4.639,
+              "stdev_ms": 0.104,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "hash_tree": {
+              "count": 3,
+              "samples_ms": [
+                1.638,
+                1.621,
+                1.576
+              ],
+              "min_ms": 1.576,
+              "median_ms": 1.621,
+              "mean_ms": 1.612,
+              "max_ms": 1.638,
+              "stdev_ms": 0.032,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "total": {
+              "count": 3,
+              "samples_ms": [
+                24.169,
+                23.11,
+                22.902
+              ],
+              "min_ms": 22.902,
+              "median_ms": 23.11,
+              "mean_ms": 23.394,
+              "max_ms": 24.169,
+              "stdev_ms": 0.679,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "throughput_files_per_sec": 5192.45,
+            "throughput_mib_per_sec": 1.377,
+            "peak_python_traced_mib": 1.43,
+            "python_rss_mib": 97.52,
+            "python_peak_rss_mib": 97.52
+          },
+          "ingest_and_reindex": {
+            "status": "passed",
+            "empty_ingest_ms": 1557.72,
+            "empty_ingest_queries": {
+              "read_queries": 4,
+              "write_queries": 21,
+              "write_transactions": 1,
+              "revision": 1
+            },
+            "unchanged_reindex_ms": 198.479,
+            "unchanged_reindex_queries": {
+              "read_queries": 5,
+              "write_queries": 0,
+              "write_transactions": 0,
+              "revision": 1
+            },
+            "neo4j_mem": "514.8MiB / 2GiB",
+            "python_rss_mib": 99.77
+          },
+          "explorer_and_source": {
+            "root": {
+              "cold_ms": 119.818,
+              "warm_median_ms": 2.663,
+              "warm_p95_ms": 3.678,
+              "warm_count": 20,
+              "p95_estimator": "R-7 linear interpolation (n>=20)",
+              "payload_bytes": 539
+            },
+            "expand": {
+              "cold_ms": 40.319,
+              "warm_median_ms": 3.58,
+              "warm_p95_ms": 5.452,
+              "warm_count": 20,
+              "p95_estimator": "R-7 linear interpolation (n>=20)",
+              "payload_bytes": 1948
+            },
+            "search": {
+              "cold_ms": 65.107,
+              "warm_median_ms": 5.538,
+              "warm_p95_ms": 8.165,
+              "warm_count": 20,
+              "p95_estimator": "R-7 linear interpolation (n>=20)",
+              "payload_bytes": 226
+            },
+            "source_excerpt": {
+              "cold_ms": 113.397,
+              "warm_median_ms": 8.027,
+              "warm_p95_ms": 10.162,
+              "warm_count": 20,
+              "p95_estimator": "R-7 linear interpolation (n>=20)",
+              "payload_bytes": 581
+            },
+            "status": "passed"
+          },
+          "impact": {
+            "status": "passed",
+            "probes": {
+              "leaf": {
+                "node_id": "bench::probes/pkg_a/leaf.py::leaf_op",
+                "correctness_ok": true,
+                "depths": {
+                  "depth_1": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        124.735,
+                        10.706,
+                        10.435,
+                        10.579,
+                        10.529
+                      ],
+                      "min_ms": 10.435,
+                      "median_ms": 10.579,
+                      "mean_ms": 33.397,
+                      "max_ms": 124.735,
+                      "stdev_ms": 51.06,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 2,
+                    "total_outgoing": 0,
+                    "affected_tests": 0,
+                    "truncated": false,
+                    "median_queries": 5
+                  },
+                  "depth_3": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        38.708,
+                        12.892,
+                        12.477,
+                        12.309,
+                        12.535
+                      ],
+                      "min_ms": 12.309,
+                      "median_ms": 12.535,
+                      "mean_ms": 17.784,
+                      "max_ms": 38.708,
+                      "stdev_ms": 11.699,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 6,
+                    "total_outgoing": 0,
+                    "affected_tests": 2,
+                    "truncated": false,
+                    "median_queries": 7
+                  },
+                  "depth_5": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        27.897,
+                        15.621,
+                        13.458,
+                        12.044,
+                        11.728
+                      ],
+                      "min_ms": 11.728,
+                      "median_ms": 13.458,
+                      "mean_ms": 16.149,
+                      "max_ms": 27.897,
+                      "stdev_ms": 6.744,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 6,
+                    "total_outgoing": 0,
+                    "affected_tests": 2,
+                    "truncated": false,
+                    "median_queries": 8
+                  }
+                }
+              },
+              "hub": {
+                "node_id": "bench::probes/hub/hub_core.py::hub_target",
+                "correctness_ok": true,
+                "depths": {
+                  "depth_1": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        16.329,
+                        15.419,
+                        12.066,
+                        11.94,
+                        12.728
+                      ],
+                      "min_ms": 11.94,
+                      "median_ms": 12.728,
+                      "mean_ms": 13.696,
+                      "max_ms": 16.329,
+                      "stdev_ms": 2.036,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 34,
+                    "total_outgoing": 0,
+                    "affected_tests": 4,
+                    "truncated": false,
+                    "median_queries": 5
+                  },
+                  "depth_3": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        46.35,
+                        21.727,
+                        20.512,
+                        23.237,
+                        20.691
+                      ],
+                      "min_ms": 20.512,
+                      "median_ms": 21.727,
+                      "mean_ms": 26.503,
+                      "max_ms": 46.35,
+                      "stdev_ms": 11.147,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 51,
+                    "total_outgoing": 0,
+                    "affected_tests": 6,
+                    "truncated": false,
+                    "median_queries": 7
+                  },
+                  "depth_5": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        57.547,
+                        26.707,
+                        26.442,
+                        24.958,
+                        25.041
+                      ],
+                      "min_ms": 24.958,
+                      "median_ms": 26.442,
+                      "mean_ms": 32.139,
+                      "max_ms": 57.547,
+                      "stdev_ms": 14.226,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 71,
+                    "total_outgoing": 0,
+                    "affected_tests": 8,
+                    "truncated": false,
+                    "median_queries": 9
+                  }
+                }
+              },
+              "cycle": {
+                "node_id": "bench::probes/cycle/node_a.py::cycle_a",
+                "correctness_ok": true,
+                "depths": {
+                  "depth_1": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        6.645,
+                        6.783,
+                        6.492,
+                        6.369,
+                        7.173
+                      ],
+                      "min_ms": 6.369,
+                      "median_ms": 6.645,
+                      "mean_ms": 6.692,
+                      "max_ms": 7.173,
+                      "stdev_ms": 0.31,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 2,
+                    "total_outgoing": 1,
+                    "affected_tests": 0,
+                    "truncated": false,
+                    "median_queries": 5
+                  },
+                  "depth_3": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        35.264,
+                        13.023,
+                        11.384,
+                        13.735,
+                        11.608
+                      ],
+                      "min_ms": 11.384,
+                      "median_ms": 13.023,
+                      "mean_ms": 17.003,
+                      "max_ms": 35.264,
+                      "stdev_ms": 10.255,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 5,
+                    "total_outgoing": 2,
+                    "affected_tests": 0,
+                    "truncated": false,
+                    "median_queries": 9
+                  },
+                  "depth_5": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        36.875,
+                        12.128,
+                        12.195,
+                        11.922,
+                        11.681
+                      ],
+                      "min_ms": 11.681,
+                      "median_ms": 12.128,
+                      "mean_ms": 16.96,
+                      "max_ms": 36.875,
+                      "stdev_ms": 11.134,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 5,
+                    "total_outgoing": 2,
+                    "affected_tests": 0,
+                    "truncated": false,
+                    "median_queries": 10
+                  }
+                }
+              },
+              "diamond": {
+                "node_id": "bench::probes/diamond/base.py::diamond_base",
+                "correctness_ok": true,
+                "depths": {
+                  "depth_1": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        6.475,
+                        6.309,
+                        6.214,
+                        6.384,
+                        6.111
+                      ],
+                      "min_ms": 6.111,
+                      "median_ms": 6.309,
+                      "mean_ms": 6.299,
+                      "max_ms": 6.475,
+                      "stdev_ms": 0.142,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 4,
+                    "total_outgoing": 0,
+                    "affected_tests": 0,
+                    "truncated": false,
+                    "median_queries": 5
+                  },
+                  "depth_3": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        9.918,
+                        9.258,
+                        9.705,
+                        9.25,
+                        9.458
+                      ],
+                      "min_ms": 9.25,
+                      "median_ms": 9.458,
+                      "mean_ms": 9.518,
+                      "max_ms": 9.918,
+                      "stdev_ms": 0.291,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 8,
+                    "total_outgoing": 0,
+                    "affected_tests": 2,
+                    "truncated": false,
+                    "median_queries": 7
+                  },
+                  "depth_5": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        10.692,
+                        11.215,
+                        10.738,
+                        10.488,
+                        11.712
+                      ],
+                      "min_ms": 10.488,
+                      "median_ms": 10.738,
+                      "mean_ms": 10.969,
+                      "max_ms": 11.712,
+                      "stdev_ms": 0.494,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 8,
+                    "total_outgoing": 0,
+                    "affected_tests": 2,
+                    "truncated": false,
+                    "median_queries": 8
+                  }
+                }
+              }
+            },
+            "hub_node_id": "bench::probes/hub/hub_core.py::hub_target"
+          },
+          "restart_catchup": {
+            "status": "passed",
+            "noop_scan_ms": 88.549,
+            "noop_revision": 1,
+            "offline_edit_scan_ms": 478.294,
+            "offline_edit_revision": 2,
+            "offline_edit_queries": 26,
+            "python_rss_mib": 100.44
+          },
+          "incremental_updates": {
+            "status": "passed",
+            "steps": [
+              {
+                "name": "comment_only",
+                "status": "completed",
+                "files_updated": 1,
+                "revision": 3,
+                "duration_ms": 259.366,
+                "read_queries": 8,
+                "write_queries": 22,
+                "write_transactions": 1
+              },
+              {
+                "name": "leaf_body",
+                "status": "completed",
+                "files_updated": 1,
+                "revision": 4,
+                "duration_ms": 71.944,
+                "read_queries": 8,
+                "write_queries": 22,
+                "write_transactions": 1
+              },
+              {
+                "name": "shared_dependency",
+                "status": "completed",
+                "files_updated": 1,
+                "revision": 5,
+                "duration_ms": 48.622,
+                "read_queries": 8,
+                "write_queries": 14,
+                "write_transactions": 1
+              },
+              {
+                "name": "add_missing_module",
+                "status": "completed",
+                "files_updated": 2,
+                "revision": 6,
+                "duration_ms": 105.296,
+                "read_queries": 9,
+                "write_queries": 16,
+                "write_transactions": 1
+              },
+              {
+                "name": "delete_file",
+                "status": "completed",
+                "files_updated": 1,
+                "revision": 7,
+                "duration_ms": 69.34,
+                "read_queries": 5,
+                "write_queries": 8,
+                "write_transactions": 1
+              },
+              {
+                "name": "rename_file",
+                "status": "completed",
+                "files_updated": 2,
+                "revision": 8,
+                "duration_ms": 61.315,
+                "read_queries": 7,
+                "write_queries": 12,
+                "write_transactions": 1
+              },
+              {
+                "name": "package_init_change",
+                "status": "completed",
+                "files_updated": 1,
+                "revision": 9,
+                "duration_ms": 26.504,
+                "read_queries": 6,
+                "write_queries": 9,
+                "write_transactions": 1
+              },
+              {
+                "name": "burst_edits",
+                "status": "completed",
+                "files_updated": 10,
+                "revision": 10,
+                "duration_ms": 469.142,
+                "read_queries": 17,
+                "write_queries": 45,
+                "write_transactions": 1
+              }
+            ],
+            "controlled_failure_status": "incomplete",
+            "controlled_failure_preserved_revision": true,
+            "retry_step": {
+              "name": "controlled_failure_retry",
+              "status": "completed",
+              "files_updated": 1,
+              "revision": 11,
+              "duration_ms": 53.274,
+              "read_queries": 8,
+              "write_queries": 22,
+              "write_transactions": 1
+            },
+            "watcher_burst": {
+              "ok": true,
+              "duration_ms": 210.644,
+              "broadcast_count": 1,
+              "last_revision": 12
+            },
+            "monotone_revisions": true,
+            "matches_clean_reference_graph": true,
+            "reference_node_count": 580,
+            "reference_edge_count": 1190,
+            "neo4j_mem": "586.9MiB / 2GiB"
+          },
+          "neo4j_readiness_ms": 3975.37,
+          "git_comparison": {
+            "limits_verified": {
+              "max_files": 5000,
+              "max_file_bytes": 1048576,
+              "max_total_bytes": 52428800
+            },
+            "eligible_comparisons": {
+              "small": {
+                "status": "passed",
+                "extract_ms": 84.95,
+                "compare_and_impact_ms": 69.565,
+                "serialize_ms": 0.064,
+                "api_page1_ms": 138.991,
+                "api_page2_ms": 0.022,
+                "bound_source_ms": 6.863,
+                "payload_bytes": 18805,
+                "event_loop_max_lag_ms": 2.38,
+                "impacted_base_count": 6,
+                "impacted_target_count": 6,
+                "page2_evidence_offset": 25
+              },
+              "broad": {
+                "status": "passed",
+                "extract_ms": 59.368,
+                "compare_and_impact_ms": 102.668,
+                "serialize_ms": 0.207,
+                "api_page1_ms": 138.357,
+                "api_page2_ms": 0.05,
+                "bound_source_ms": 6.77,
+                "payload_bytes": 111436,
+                "event_loop_max_lag_ms": 8.31,
+                "impacted_base_count": 6,
+                "impacted_target_count": 6,
+                "page2_evidence_offset": 25
+              },
+              "high_degree": {
+                "status": "passed",
+                "extract_ms": 58.909,
+                "compare_and_impact_ms": 98.418,
+                "serialize_ms": 0.337,
+                "api_page1_ms": 142.289,
+                "api_page2_ms": 0.059,
+                "bound_source_ms": 6.845,
+                "payload_bytes": 212469,
+                "event_loop_max_lag_ms": 6.94,
+                "impacted_base_count": 56,
+                "impacted_target_count": 56,
+                "page2_evidence_offset": 25
+              }
+            },
+            "boundary_checks": {},
+            "over_limit_refusals": {},
+            "cache_retention": {
+              "cached_entries_capped_at": 16,
+              "rss_before_mib": 109.06,
+              "rss_after_18_runs_mib": 113.22,
+              "rss_after_clear_mib": 113.22
+            },
+            "status": "passed"
+          }
+        }
+      },
+      "medium_1000": {
+        "schema_version": 1,
+        "status": "passed",
+        "metadata": {
+          "commit": "557618e9e6cb7fc48e72c0c5acd634208288071f",
+          "dirty": true,
+          "timestamp_utc": "2026-12-15T13:26:54.854812+00:00",
+          "os": "macOS-26.6.2-arm64-arm-64bit",
+          "machine": "arm64",
+          "cpu_count": 10,
+          "total_ram_gib": 16.0,
+          "python_version": "3.11.17",
+          "node_version": "v26.12.0",
+          "neo4j_image": "neo4j:5.26-community",
+          "command": "scripts/benchmark_suite.py run --preset medium --require-neo4j --with-git-boundary --max-stage-seconds 180 --out-dir <HOME>/.gemini/antigravity-cli/brain/abd154e5-62c8-4671-b360-edbd20742fce/scratch/bench_final --label final_medium_1000",
+          "resource_config": {
+            "neo4j_memory_limit": "2g",
+            "repetitions": 3,
+            "explorer_warm_runs": 20,
+            "max_stage_seconds": 180.0
+          }
+        },
+        "workload": {
+          "preset": "medium",
+          "seed": 42,
+          "file_count": 1000,
+          "project_key": "bench",
+          "content_digest": "d02a41781d96ccad855fa2b9e3093ef9acae0120b7835143e915b8e8b24e09bb",
+          "total_bytes": 325947,
+          "total_lines": 16165,
+          "initializer_count": 68,
+          "expected_nodes": {
+            "Package": 68,
+            "Module": 1000,
+            "Class": 918,
+            "Function": 2766,
+            "Variable": 917
+          },
+          "expected_edges": {
+            "CONTAINS": 4750,
+            "DEFINES": 917,
+            "IMPORTS": 2472,
+            "CALLS": 1922,
+            "INHERITS": 230
+          },
+          "expected_unresolved_calls": 46,
+          "expected_unresolved_imports": 1
+        },
+        "stages": {
+          "parse_and_link": {
+            "status": "passed",
+            "files_processed": 1000,
+            "bytes_processed": 325947,
+            "node_counts": {
+              "Package": 68,
+              "Module": 1000,
+              "Class": 918,
+              "Function": 2766,
+              "Variable": 917
+            },
+            "edge_counts": {
+              "CALLS": 1922,
+              "CONTAINS": 4750,
+              "DEFINES": 917,
+              "IMPORTS": 2472,
+              "INHERITS": 230
+            },
+            "parse_errors": 0,
+            "correctness_matches_manifest": true,
+            "discover": {
+              "count": 3,
+              "samples_ms": [
+                40.622,
+                39.727,
+                39.627
+              ],
+              "min_ms": 39.627,
+              "median_ms": 39.727,
+              "mean_ms": 39.992,
+              "max_ms": 40.622,
+              "stdev_ms": 0.547,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "parse": {
+              "count": 3,
+              "samples_ms": [
+                100.783,
+                102.626,
+                102.364
+              ],
+              "min_ms": 100.783,
+              "median_ms": 102.364,
+              "mean_ms": 101.924,
+              "max_ms": 102.626,
+              "stdev_ms": 0.997,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "link": {
+              "count": 3,
+              "samples_ms": [
+                46.662,
+                53.359,
+                36.623
+              ],
+              "min_ms": 36.623,
+              "median_ms": 46.662,
+              "mean_ms": 45.548,
+              "max_ms": 53.359,
+              "stdev_ms": 8.423,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "hash_tree": {
+              "count": 3,
+              "samples_ms": [
+                16.154,
+                16.674,
+                15.869
+              ],
+              "min_ms": 15.869,
+              "median_ms": 16.154,
+              "mean_ms": 16.232,
+              "max_ms": 16.674,
+              "stdev_ms": 0.408,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "total": {
+              "count": 3,
+              "samples_ms": [
+                204.221,
+                212.386,
+                194.484
+              ],
+              "min_ms": 194.484,
+              "median_ms": 204.221,
+              "mean_ms": 203.697,
+              "max_ms": 212.386,
+              "stdev_ms": 8.963,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "throughput_files_per_sec": 4896.66,
+            "throughput_mib_per_sec": 1.522,
+            "peak_python_traced_mib": 12.93,
+            "python_rss_mib": 133.97,
+            "python_peak_rss_mib": 133.97
+          },
+          "ingest_and_reindex": {
+            "status": "passed",
+            "empty_ingest_ms": 2780.221,
+            "empty_ingest_queries": {
+              "read_queries": 4,
+              "write_queries": 26,
+              "write_transactions": 1,
+              "revision": 1
+            },
+            "unchanged_reindex_ms": 613.749,
+            "unchanged_reindex_queries": {
+              "read_queries": 5,
+              "write_queries": 0,
+              "write_transactions": 0,
+              "revision": 1
+            },
+            "neo4j_mem": "645.1MiB / 2GiB",
+            "python_rss_mib": 114.77
+          },
+          "explorer_and_source": {
+            "root": {
+              "cold_ms": 113.284,
+              "warm_median_ms": 3.329,
+              "warm_p95_ms": 4.799,
+              "warm_count": 20,
+              "p95_estimator": "R-7 linear interpolation (n>=20)",
+              "payload_bytes": 540
+            },
+            "expand": {
+              "cold_ms": 44.852,
+              "warm_median_ms": 5.575,
+              "warm_p95_ms": 7.862,
+              "warm_count": 20,
+              "p95_estimator": "R-7 linear interpolation (n>=20)",
+              "payload_bytes": 1948
+            },
+            "search": {
+              "cold_ms": 73.815,
+              "warm_median_ms": 4.838,
+              "warm_p95_ms": 7.857,
+              "warm_count": 20,
+              "p95_estimator": "R-7 linear interpolation (n>=20)",
+              "payload_bytes": 226
+            },
+            "source_excerpt": {
+              "cold_ms": 95.217,
+              "warm_median_ms": 8.489,
+              "warm_p95_ms": 16.51,
+              "warm_count": 20,
+              "p95_estimator": "R-7 linear interpolation (n>=20)",
+              "payload_bytes": 581
+            },
+            "status": "passed"
+          },
+          "impact": {
+            "status": "passed",
+            "probes": {
+              "leaf": {
+                "node_id": "bench::probes/pkg_a/leaf.py::leaf_op",
+                "correctness_ok": true,
+                "depths": {
+                  "depth_1": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        121.587,
+                        12.539,
+                        13.238,
+                        11.056,
+                        14.803
+                      ],
+                      "min_ms": 11.056,
+                      "median_ms": 13.238,
+                      "mean_ms": 34.645,
+                      "max_ms": 121.587,
+                      "stdev_ms": 48.621,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 2,
+                    "total_outgoing": 0,
+                    "affected_tests": 0,
+                    "truncated": false,
+                    "median_queries": 5
+                  },
+                  "depth_3": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        47.248,
+                        22.354,
+                        19.323,
+                        19.029,
+                        19.641
+                      ],
+                      "min_ms": 19.029,
+                      "median_ms": 19.641,
+                      "mean_ms": 25.519,
+                      "max_ms": 47.248,
+                      "stdev_ms": 12.219,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 6,
+                    "total_outgoing": 0,
+                    "affected_tests": 2,
+                    "truncated": false,
+                    "median_queries": 7
+                  },
+                  "depth_5": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        34.177,
+                        21.121,
+                        24.871,
+                        25.974,
+                        32.003
+                      ],
+                      "min_ms": 21.121,
+                      "median_ms": 25.974,
+                      "mean_ms": 27.629,
+                      "max_ms": 34.177,
+                      "stdev_ms": 5.355,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 6,
+                    "total_outgoing": 0,
+                    "affected_tests": 2,
+                    "truncated": false,
+                    "median_queries": 8
+                  }
+                }
+              },
+              "hub": {
+                "node_id": "bench::probes/hub/hub_core.py::hub_target",
+                "correctness_ok": true,
+                "depths": {
+                  "depth_1": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        31.961,
+                        23.77,
+                        22.228,
+                        21.482,
+                        20.838
+                      ],
+                      "min_ms": 20.838,
+                      "median_ms": 22.228,
+                      "mean_ms": 24.056,
+                      "max_ms": 31.961,
+                      "stdev_ms": 4.552,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 82,
+                    "total_outgoing": 0,
+                    "affected_tests": 10,
+                    "truncated": false,
+                    "median_queries": 5
+                  },
+                  "depth_3": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        79.752,
+                        55.192,
+                        53.972,
+                        54.447,
+                        52.854
+                      ],
+                      "min_ms": 52.854,
+                      "median_ms": 54.447,
+                      "mean_ms": 59.243,
+                      "max_ms": 79.752,
+                      "stdev_ms": 11.496,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 103,
+                    "total_outgoing": 0,
+                    "affected_tests": 12,
+                    "truncated": false,
+                    "median_queries": 7
+                  },
+                  "depth_5": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        87.583,
+                        65.945,
+                        60.49,
+                        60.72,
+                        60.548
+                      ],
+                      "min_ms": 60.49,
+                      "median_ms": 60.72,
+                      "mean_ms": 67.057,
+                      "max_ms": 87.583,
+                      "stdev_ms": 11.707,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 111,
+                    "total_outgoing": 0,
+                    "affected_tests": 12,
+                    "truncated": false,
+                    "median_queries": 9
+                  }
+                }
+              },
+              "cycle": {
+                "node_id": "bench::probes/cycle/node_a.py::cycle_a",
+                "correctness_ok": true,
+                "depths": {
+                  "depth_1": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        9.747,
+                        9.51,
+                        9.547,
+                        10.418,
+                        9.681
+                      ],
+                      "min_ms": 9.51,
+                      "median_ms": 9.681,
+                      "mean_ms": 9.781,
+                      "max_ms": 10.418,
+                      "stdev_ms": 0.369,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 2,
+                    "total_outgoing": 1,
+                    "affected_tests": 0,
+                    "truncated": false,
+                    "median_queries": 5
+                  },
+                  "depth_3": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        59.806,
+                        21.413,
+                        21.445,
+                        22.713,
+                        25.053
+                      ],
+                      "min_ms": 21.413,
+                      "median_ms": 22.713,
+                      "mean_ms": 30.086,
+                      "max_ms": 59.806,
+                      "stdev_ms": 16.68,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 5,
+                    "total_outgoing": 2,
+                    "affected_tests": 0,
+                    "truncated": false,
+                    "median_queries": 9
+                  },
+                  "depth_5": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        51.435,
+                        26.741,
+                        29.467,
+                        28.613,
+                        29.246
+                      ],
+                      "min_ms": 26.741,
+                      "median_ms": 29.246,
+                      "mean_ms": 33.1,
+                      "max_ms": 51.435,
+                      "stdev_ms": 10.305,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 5,
+                    "total_outgoing": 2,
+                    "affected_tests": 0,
+                    "truncated": false,
+                    "median_queries": 10
+                  }
+                }
+              },
+              "diamond": {
+                "node_id": "bench::probes/diamond/base.py::diamond_base",
+                "correctness_ok": true,
+                "depths": {
+                  "depth_1": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        12.149,
+                        11.77,
+                        12.129,
+                        10.753,
+                        13.939
+                      ],
+                      "min_ms": 10.753,
+                      "median_ms": 12.129,
+                      "mean_ms": 12.148,
+                      "max_ms": 13.939,
+                      "stdev_ms": 1.151,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 4,
+                    "total_outgoing": 0,
+                    "affected_tests": 0,
+                    "truncated": false,
+                    "median_queries": 5
+                  },
+                  "depth_3": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        20.931,
+                        18.888,
+                        24.734,
+                        21.207,
+                        20.393
+                      ],
+                      "min_ms": 18.888,
+                      "median_ms": 20.931,
+                      "mean_ms": 21.231,
+                      "max_ms": 24.734,
+                      "stdev_ms": 2.154,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 8,
+                    "total_outgoing": 0,
+                    "affected_tests": 2,
+                    "truncated": false,
+                    "median_queries": 7
+                  },
+                  "depth_5": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        21.17,
+                        21.858,
+                        21.398,
+                        23.541,
+                        21.412
+                      ],
+                      "min_ms": 21.17,
+                      "median_ms": 21.412,
+                      "mean_ms": 21.876,
+                      "max_ms": 23.541,
+                      "stdev_ms": 0.963,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 8,
+                    "total_outgoing": 0,
+                    "affected_tests": 2,
+                    "truncated": false,
+                    "median_queries": 8
+                  }
+                }
+              }
+            },
+            "hub_node_id": "bench::probes/hub/hub_core.py::hub_target"
+          },
+          "restart_catchup": {
+            "status": "passed",
+            "noop_scan_ms": 184.644,
+            "noop_revision": 1,
+            "offline_edit_scan_ms": 612.243,
+            "offline_edit_revision": 2,
+            "offline_edit_queries": 26,
+            "python_rss_mib": 115.41
+          },
+          "incremental_updates": {
+            "status": "passed",
+            "steps": [
+              {
+                "name": "comment_only",
+                "status": "completed",
+                "files_updated": 1,
+                "revision": 3,
+                "duration_ms": 292.121,
+                "read_queries": 8,
+                "write_queries": 22,
+                "write_transactions": 1
+              },
+              {
+                "name": "leaf_body",
+                "status": "completed",
+                "files_updated": 1,
+                "revision": 4,
+                "duration_ms": 85.446,
+                "read_queries": 8,
+                "write_queries": 22,
+                "write_transactions": 1
+              },
+              {
+                "name": "shared_dependency",
+                "status": "completed",
+                "files_updated": 1,
+                "revision": 5,
+                "duration_ms": 63.546,
+                "read_queries": 8,
+                "write_queries": 14,
+                "write_transactions": 1
+              },
+              {
+                "name": "add_missing_module",
+                "status": "completed",
+                "files_updated": 2,
+                "revision": 6,
+                "duration_ms": 123.712,
+                "read_queries": 9,
+                "write_queries": 16,
+                "write_transactions": 1
+              },
+              {
+                "name": "delete_file",
+                "status": "completed",
+                "files_updated": 1,
+                "revision": 7,
+                "duration_ms": 78.461,
+                "read_queries": 5,
+                "write_queries": 8,
+                "write_transactions": 1
+              },
+              {
+                "name": "rename_file",
+                "status": "completed",
+                "files_updated": 2,
+                "revision": 8,
+                "duration_ms": 63.969,
+                "read_queries": 7,
+                "write_queries": 12,
+                "write_transactions": 1
+              },
+              {
+                "name": "package_init_change",
+                "status": "completed",
+                "files_updated": 1,
+                "revision": 9,
+                "duration_ms": 35.241,
+                "read_queries": 6,
+                "write_queries": 9,
+                "write_transactions": 1
+              },
+              {
+                "name": "burst_edits",
+                "status": "completed",
+                "files_updated": 10,
+                "revision": 10,
+                "duration_ms": 519.34,
+                "read_queries": 17,
+                "write_queries": 83,
+                "write_transactions": 1
+              }
+            ],
+            "controlled_failure_status": "incomplete",
+            "controlled_failure_preserved_revision": true,
+            "retry_step": {
+              "name": "controlled_failure_retry",
+              "status": "completed",
+              "files_updated": 1,
+              "revision": 11,
+              "duration_ms": 72.158,
+              "read_queries": 8,
+              "write_queries": 22,
+              "write_transactions": 1
+            },
+            "watcher_burst": {
+              "ok": true,
+              "duration_ms": 213.363,
+              "broadcast_count": 1,
+              "last_revision": 12
+            },
+            "monotone_revisions": true,
+            "matches_clean_reference_graph": true,
+            "reference_node_count": 5668,
+            "reference_edge_count": 11206,
+            "neo4j_mem": "733.6MiB / 2GiB"
+          },
+          "neo4j_readiness_ms": 4017.66,
+          "git_comparison": {
+            "limits_verified": {
+              "max_files": 5000,
+              "max_file_bytes": 1048576,
+              "max_total_bytes": 52428800
+            },
+            "eligible_comparisons": {
+              "small": {
+                "status": "passed",
+                "extract_ms": 191.474,
+                "compare_and_impact_ms": 684.542,
+                "serialize_ms": 0.086,
+                "api_page1_ms": 895.98,
+                "api_page2_ms": 0.032,
+                "bound_source_ms": 10.175,
+                "payload_bytes": 18809,
+                "event_loop_max_lag_ms": 48.78,
+                "impacted_base_count": 6,
+                "impacted_target_count": 6,
+                "page2_evidence_offset": 25
+              },
+              "broad": {
+                "status": "passed",
+                "extract_ms": 155.517,
+                "compare_and_impact_ms": 714.671,
+                "serialize_ms": 0.228,
+                "api_page1_ms": 874.707,
+                "api_page2_ms": 0.056,
+                "bound_source_ms": 9.329,
+                "payload_bytes": 110278,
+                "event_loop_max_lag_ms": 46.48,
+                "impacted_base_count": 6,
+                "impacted_target_count": 6,
+                "page2_evidence_offset": 25
+              },
+              "high_degree": {
+                "status": "passed",
+                "extract_ms": 155.574,
+                "compare_and_impact_ms": 751.749,
+                "serialize_ms": 0.559,
+                "api_page1_ms": 935.219,
+                "api_page2_ms": 0.071,
+                "bound_source_ms": 10.013,
+                "payload_bytes": 315121,
+                "event_loop_max_lag_ms": 58.07,
+                "impacted_base_count": 108,
+                "impacted_target_count": 108,
+                "page2_evidence_offset": 25
+              }
+            },
+            "boundary_checks": {
+              "5000_files": {
+                "status": "passed",
+                "extract_ms": 903.022,
+                "compare_ms": 3630.227,
+                "event_loop_max_lag_ms": 240.39,
+                "symbols_modified": 2
+              }
+            },
+            "over_limit_refusals": {
+              "5001_files": {
+                "status": "passed",
+                "http_status": 413,
+                "error_code": "snapshot_too_large",
+                "refusal_latency_ms": 62.892
+              }
+            },
+            "cache_retention": {
+              "cached_entries_capped_at": 16,
+              "rss_before_mib": 149.28,
+              "rss_after_18_runs_mib": 156.25,
+              "rss_after_clear_mib": 156.25
+            },
+            "status": "passed"
+          }
+        }
+      },
+      "full_10000": {
+        "schema_version": 1,
+        "status": "passed",
+        "metadata": {
+          "commit": "557618e9e6cb7fc48e72c0c5acd634208288071f",
+          "dirty": true,
+          "timestamp_utc": "2026-12-15T13:29:38.127386+00:00",
+          "os": "macOS-26.6.2-arm64-arm-64bit",
+          "machine": "arm64",
+          "cpu_count": 10,
+          "total_ram_gib": 16.0,
+          "python_version": "3.11.17",
+          "node_version": "v26.12.0",
+          "neo4j_image": "neo4j:5.26-community",
+          "command": "scripts/benchmark_suite.py run --preset full --require-neo4j --max-stage-seconds 180 --out-dir <HOME>/.gemini/antigravity-cli/brain/abd154e5-62c8-4671-b360-edbd20742fce/scratch/bench_final --label final_full_10000",
+          "resource_config": {
+            "neo4j_memory_limit": "2g",
+            "repetitions": 3,
+            "explorer_warm_runs": 20,
+            "max_stage_seconds": 180.0
+          }
+        },
+        "workload": {
+          "preset": "full",
+          "seed": 42,
+          "file_count": 10000,
+          "project_key": "bench",
+          "content_digest": "496b59a953ed3c9f7ae45156f4a47043c947823cf0a82ca19bba2287fc9ffe4e",
+          "total_bytes": 3385050,
+          "total_lines": 170141,
+          "initializer_count": 228,
+          "expected_nodes": {
+            "Package": 228,
+            "Module": 10000,
+            "Class": 9758,
+            "Function": 29286,
+            "Variable": 9757
+          },
+          "expected_edges": {
+            "CONTAINS": 49270,
+            "DEFINES": 9757,
+            "IMPORTS": 24572,
+            "CALLS": 19602,
+            "INHERITS": 2440
+          },
+          "expected_unresolved_calls": 488,
+          "expected_unresolved_imports": 1
+        },
+        "stages": {
+          "parse_and_link": {
+            "status": "passed",
+            "files_processed": 10000,
+            "bytes_processed": 3385050,
+            "node_counts": {
+              "Package": 228,
+              "Module": 10000,
+              "Class": 9758,
+              "Function": 29286,
+              "Variable": 9757
+            },
+            "edge_counts": {
+              "CALLS": 19602,
+              "CONTAINS": 49270,
+              "DEFINES": 9757,
+              "IMPORTS": 24572,
+              "INHERITS": 2440
+            },
+            "parse_errors": 0,
+            "correctness_matches_manifest": true,
+            "discover": {
+              "count": 3,
+              "samples_ms": [
+                361.75,
+                304.061,
+                297.085
+              ],
+              "min_ms": 297.085,
+              "median_ms": 304.061,
+              "mean_ms": 320.965,
+              "max_ms": 361.75,
+              "stdev_ms": 35.493,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "parse": {
+              "count": 3,
+              "samples_ms": [
+                1133.729,
+                1152.14,
+                1150.512
+              ],
+              "min_ms": 1133.729,
+              "median_ms": 1150.512,
+              "mean_ms": 1145.46,
+              "max_ms": 1152.14,
+              "stdev_ms": 10.192,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "link": {
+              "count": 3,
+              "samples_ms": [
+                483.124,
+                515.62,
+                528.313
+              ],
+              "min_ms": 483.124,
+              "median_ms": 515.62,
+              "mean_ms": 509.019,
+              "max_ms": 528.313,
+              "stdev_ms": 23.306,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "hash_tree": {
+              "count": 3,
+              "samples_ms": [
+                164.187,
+                167.635,
+                162.899
+              ],
+              "min_ms": 162.899,
+              "median_ms": 164.187,
+              "mean_ms": 164.907,
+              "max_ms": 167.635,
+              "stdev_ms": 2.449,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "total": {
+              "count": 3,
+              "samples_ms": [
+                2142.79,
+                2139.457,
+                2138.809
+              ],
+              "min_ms": 2138.809,
+              "median_ms": 2139.457,
+              "mean_ms": 2140.352,
+              "max_ms": 2142.79,
+              "stdev_ms": 2.136,
+              "p95_ms": null,
+              "p95_estimator": null
+            },
+            "throughput_files_per_sec": 4674.08,
+            "throughput_mib_per_sec": 1.509,
+            "peak_python_traced_mib": 137.62,
+            "python_rss_mib": 489.67,
+            "python_peak_rss_mib": 525.38
+          },
+          "ingest_and_reindex": {
+            "status": "passed",
+            "empty_ingest_ms": 23393.802,
+            "empty_ingest_queries": {
+              "read_queries": 62,
+              "write_queries": 188,
+              "write_transactions": 15,
+              "revision": 1
+            },
+            "unchanged_reindex_ms": 5600.615,
+            "unchanged_reindex_queries": {
+              "read_queries": 5,
+              "write_queries": 0,
+              "write_transactions": 0,
+              "revision": 1
+            },
+            "neo4j_mem": "888.8MiB / 2GiB",
+            "python_rss_mib": 530.67
+          },
+          "explorer_and_source": {
+            "root": {
+              "cold_ms": 132.225,
+              "warm_median_ms": 8.124,
+              "warm_p95_ms": 13.729,
+              "warm_count": 20,
+              "p95_estimator": "R-7 linear interpolation (n>=20)",
+              "payload_bytes": 540
+            },
+            "expand": {
+              "cold_ms": 61.388,
+              "warm_median_ms": 23.621,
+              "warm_p95_ms": 31.871,
+              "warm_count": 20,
+              "p95_estimator": "R-7 linear interpolation (n>=20)",
+              "payload_bytes": 1948
+            },
+            "search": {
+              "cold_ms": 61.64,
+              "warm_median_ms": 4.524,
+              "warm_p95_ms": 6.793,
+              "warm_count": 20,
+              "p95_estimator": "R-7 linear interpolation (n>=20)",
+              "payload_bytes": 226
+            },
+            "source_excerpt": {
+              "cold_ms": 89.146,
+              "warm_median_ms": 7.935,
+              "warm_p95_ms": 10.428,
+              "warm_count": 20,
+              "p95_estimator": "R-7 linear interpolation (n>=20)",
+              "payload_bytes": 581
+            },
+            "status": "passed"
+          },
+          "impact": {
+            "status": "passed",
+            "probes": {
+              "leaf": {
+                "node_id": "bench::probes/pkg_a/leaf.py::leaf_op",
+                "correctness_ok": true,
+                "depths": {
+                  "depth_1": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        155.19,
+                        49.061,
+                        52.376,
+                        53.995,
+                        49.335
+                      ],
+                      "min_ms": 49.061,
+                      "median_ms": 52.376,
+                      "mean_ms": 71.991,
+                      "max_ms": 155.19,
+                      "stdev_ms": 46.556,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 2,
+                    "total_outgoing": 0,
+                    "affected_tests": 0,
+                    "truncated": false,
+                    "median_queries": 5
+                  },
+                  "depth_3": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        121.017,
+                        98.156,
+                        103.099,
+                        94.755,
+                        95.732
+                      ],
+                      "min_ms": 94.755,
+                      "median_ms": 98.156,
+                      "mean_ms": 102.552,
+                      "max_ms": 121.017,
+                      "stdev_ms": 10.815,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 6,
+                    "total_outgoing": 0,
+                    "affected_tests": 2,
+                    "truncated": false,
+                    "median_queries": 7
+                  },
+                  "depth_5": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        126.863,
+                        123.025,
+                        115.758,
+                        115.68,
+                        125.661
+                      ],
+                      "min_ms": 115.68,
+                      "median_ms": 123.025,
+                      "mean_ms": 121.397,
+                      "max_ms": 126.863,
+                      "stdev_ms": 5.367,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 6,
+                    "total_outgoing": 0,
+                    "affected_tests": 2,
+                    "truncated": false,
+                    "median_queries": 8
+                  }
+                }
+              },
+              "hub": {
+                "node_id": "bench::probes/hub/hub_core.py::hub_target",
+                "correctness_ok": true,
+                "depths": {
+                  "depth_1": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        69.803,
+                        63.032,
+                        63.329,
+                        64.211,
+                        62.673
+                      ],
+                      "min_ms": 62.673,
+                      "median_ms": 63.329,
+                      "mean_ms": 64.609,
+                      "max_ms": 69.803,
+                      "stdev_ms": 2.958,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 82,
+                    "total_outgoing": 0,
+                    "affected_tests": 10,
+                    "truncated": false,
+                    "median_queries": 5
+                  },
+                  "depth_3": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        287.471,
+                        271.491,
+                        271.666,
+                        280.322,
+                        273.94
+                      ],
+                      "min_ms": 271.491,
+                      "median_ms": 273.94,
+                      "mean_ms": 276.978,
+                      "max_ms": 287.471,
+                      "stdev_ms": 6.871,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 103,
+                    "total_outgoing": 0,
+                    "affected_tests": 12,
+                    "truncated": false,
+                    "median_queries": 7
+                  },
+                  "depth_5": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        349.633,
+                        327.876,
+                        320.944,
+                        327.529,
+                        319.92
+                      ],
+                      "min_ms": 319.92,
+                      "median_ms": 327.529,
+                      "mean_ms": 329.18,
+                      "max_ms": 349.633,
+                      "stdev_ms": 12.003,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 111,
+                    "total_outgoing": 0,
+                    "affected_tests": 12,
+                    "truncated": false,
+                    "median_queries": 9
+                  }
+                }
+              },
+              "cycle": {
+                "node_id": "bench::probes/cycle/node_a.py::cycle_a",
+                "correctness_ok": true,
+                "depths": {
+                  "depth_1": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        49.202,
+                        47.493,
+                        48.082,
+                        48.687,
+                        51.07
+                      ],
+                      "min_ms": 47.493,
+                      "median_ms": 48.687,
+                      "mean_ms": 48.907,
+                      "max_ms": 51.07,
+                      "stdev_ms": 1.369,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 2,
+                    "total_outgoing": 1,
+                    "affected_tests": 0,
+                    "truncated": false,
+                    "median_queries": 5
+                  },
+                  "depth_3": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        165.981,
+                        133.955,
+                        145.4,
+                        132.369,
+                        134.337
+                      ],
+                      "min_ms": 132.369,
+                      "median_ms": 134.337,
+                      "mean_ms": 142.408,
+                      "max_ms": 165.981,
+                      "stdev_ms": 14.16,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 5,
+                    "total_outgoing": 2,
+                    "affected_tests": 0,
+                    "truncated": false,
+                    "median_queries": 9
+                  },
+                  "depth_5": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        191.019,
+                        156.288,
+                        161.944,
+                        158.826,
+                        171.155
+                      ],
+                      "min_ms": 156.288,
+                      "median_ms": 161.944,
+                      "mean_ms": 167.846,
+                      "max_ms": 191.019,
+                      "stdev_ms": 14.122,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 5,
+                    "total_outgoing": 2,
+                    "affected_tests": 0,
+                    "truncated": false,
+                    "median_queries": 10
+                  }
+                }
+              },
+              "diamond": {
+                "node_id": "bench::probes/diamond/base.py::diamond_base",
+                "correctness_ok": true,
+                "depths": {
+                  "depth_1": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        50.487,
+                        50.465,
+                        51.718,
+                        56.051,
+                        44.269
+                      ],
+                      "min_ms": 44.269,
+                      "median_ms": 50.487,
+                      "mean_ms": 50.598,
+                      "max_ms": 56.051,
+                      "stdev_ms": 4.215,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 4,
+                    "total_outgoing": 0,
+                    "affected_tests": 0,
+                    "truncated": false,
+                    "median_queries": 5
+                  },
+                  "depth_3": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        95.745,
+                        93.733,
+                        106.846,
+                        93.618,
+                        94.746
+                      ],
+                      "min_ms": 93.618,
+                      "median_ms": 94.746,
+                      "mean_ms": 96.938,
+                      "max_ms": 106.846,
+                      "stdev_ms": 5.606,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 8,
+                    "total_outgoing": 0,
+                    "affected_tests": 2,
+                    "truncated": false,
+                    "median_queries": 7
+                  },
+                  "depth_5": {
+                    "latency": {
+                      "count": 5,
+                      "samples_ms": [
+                        123.226,
+                        116.732,
+                        117.59,
+                        127.082,
+                        116.513
+                      ],
+                      "min_ms": 116.513,
+                      "median_ms": 117.59,
+                      "mean_ms": 120.229,
+                      "max_ms": 127.082,
+                      "stdev_ms": 4.716,
+                      "p95_ms": null,
+                      "p95_estimator": null
+                    },
+                    "total_incoming": 8,
+                    "total_outgoing": 0,
+                    "affected_tests": 2,
+                    "truncated": false,
+                    "median_queries": 8
+                  }
+                }
+              }
+            },
+            "hub_node_id": "bench::probes/hub/hub_core.py::hub_target"
+          },
+          "restart_catchup": {
+            "status": "passed",
+            "noop_scan_ms": 1999.04,
+            "noop_revision": 1,
+            "offline_edit_scan_ms": 1766.426,
+            "offline_edit_revision": 2,
+            "offline_edit_queries": 26,
+            "python_rss_mib": 526.73
+          },
+          "incremental_updates": {
+            "status": "passed",
+            "steps": [
+              {
+                "name": "comment_only",
+                "status": "completed",
+                "files_updated": 1,
+                "revision": 3,
+                "duration_ms": 341.731,
+                "read_queries": 8,
+                "write_queries": 22,
+                "write_transactions": 1
+              },
+              {
+                "name": "leaf_body",
+                "status": "completed",
+                "files_updated": 1,
+                "revision": 4,
+                "duration_ms": 126.987,
+                "read_queries": 8,
+                "write_queries": 22,
+                "write_transactions": 1
+              },
+              {
+                "name": "shared_dependency",
+                "status": "completed",
+                "files_updated": 1,
+                "revision": 5,
+                "duration_ms": 96.882,
+                "read_queries": 8,
+                "write_queries": 14,
+                "write_transactions": 1
+              },
+              {
+                "name": "add_missing_module",
+                "status": "completed",
+                "files_updated": 2,
+                "revision": 6,
+                "duration_ms": 168.321,
+                "read_queries": 9,
+                "write_queries": 16,
+                "write_transactions": 1
+              },
+              {
+                "name": "delete_file",
+                "status": "completed",
+                "files_updated": 1,
+                "revision": 7,
+                "duration_ms": 108.391,
+                "read_queries": 5,
+                "write_queries": 8,
+                "write_transactions": 1
+              },
+              {
+                "name": "rename_file",
+                "status": "completed",
+                "files_updated": 2,
+                "revision": 8,
+                "duration_ms": 100.204,
+                "read_queries": 7,
+                "write_queries": 12,
+                "write_transactions": 1
+              },
+              {
+                "name": "package_init_change",
+                "status": "completed",
+                "files_updated": 1,
+                "revision": 9,
+                "duration_ms": 86.034,
+                "read_queries": 6,
+                "write_queries": 9,
+                "write_transactions": 1
+              },
+              {
+                "name": "burst_edits",
+                "status": "completed",
+                "files_updated": 10,
+                "revision": 10,
+                "duration_ms": 597.03,
+                "read_queries": 17,
+                "write_queries": 79,
+                "write_transactions": 1
+              }
+            ],
+            "controlled_failure_status": "incomplete",
+            "controlled_failure_preserved_revision": true,
+            "retry_step": {
+              "name": "controlled_failure_retry",
+              "status": "completed",
+              "files_updated": 1,
+              "revision": 11,
+              "duration_ms": 121.09,
+              "read_queries": 8,
+              "write_queries": 22,
+              "write_transactions": 1
+            },
+            "watcher_burst": {
+              "ok": true,
+              "duration_ms": 272.596,
+              "broadcast_count": 1,
+              "last_revision": 12
+            },
+            "monotone_revisions": true,
+            "matches_clean_reference_graph": true,
+            "reference_node_count": 59028,
+            "reference_edge_count": 115396,
+            "neo4j_mem": "1013MiB / 2GiB"
+          },
+          "neo4j_readiness_ms": 4247.49,
+          "git_comparison": {
+            "limits_verified": {
+              "max_files": 5000,
+              "max_file_bytes": 1048576,
+              "max_total_bytes": 52428800
+            },
+            "eligible_comparisons": {},
+            "boundary_checks": {},
+            "over_limit_refusals": {
+              "10000_files": {
+                "status": "passed",
+                "http_status": 413,
+                "error_code": "snapshot_too_large",
+                "refusal_latency_ms": 45.843
+              }
+            },
+            "status": "passed"
+          }
+        }
+      }
+    }
+  }
+}
