@@ -2818,6 +2818,7 @@ class Neo4jClient(LoggerMixin):
             OPTIONAL MATCH (m)-[:CONTAINS*0..8]->(sym)
             WHERE sym:Module OR sym:Class OR sym:Function OR sym:Variable
             RETURN DISTINCT m.id AS module_id,
+                   m.relative_path AS relative_path,
                    m.content_hash AS content_hash,
                    sym.id AS id,
                    sym.name AS name,

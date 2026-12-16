@@ -144,6 +144,14 @@ class ReferencesResponse(BaseModel):
     total: int
 
 
+def _validated_project_root(path: str) -> Path:
+    """Recheck the directory at use time for both query and body inputs."""
+    try:
+        return Path(validate_parse_directory(path))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 class ParseRequest(BaseModel):
     """Request model for parsing a codebase."""
 
@@ -955,14 +963,8 @@ async def parse_codebase(
     The response is returned after storage completes.
     Large codebases may take several seconds to parse.
     """
-    logger.info("parse_requested", path=request.path)
-
-    codebase_path = Path(request.path)
-    if not codebase_path.exists():
-        raise HTTPException(status_code=404, detail=f"Path not found: {request.path}")
-
-    if not codebase_path.is_dir():
-        raise HTTPException(status_code=400, detail="Path must be a directory")
+    codebase_path = _validated_project_root(request.path)
+    logger.info("parse_requested", path=str(codebase_path))
 
     # Canonical pipeline: discovery, parsing, registration, linking.
     project_parser = ProjectParser(codebase_path, project_key=request.project)
@@ -1578,12 +1580,9 @@ async def get_project_tree(
     Parses the codebase in-memory and returns the nested structure
     suitable for React Flow visualization.
     """
-    logger.info("tree_requested", path=path)
-    
-    codebase_path = Path(path)
-    if not codebase_path.exists():
-        raise HTTPException(status_code=404, detail="Path not found")
-        
+    codebase_path = _validated_project_root(path)
+    logger.info("tree_requested", path=str(codebase_path))
+
     try:
         # Canonical in-memory parse: IDs match the persisted graph.
         project_parser = ProjectParser(codebase_path)

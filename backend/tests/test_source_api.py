@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-import os
+import tempfile
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -34,7 +34,7 @@ CAFE_TEXT = (
 CAFE_WITH_PREVIOUS = 'NAME = "café"\r\n' + CAFE_TEXT
 
 OTHER_SOURCE = b"def other() -> int:\n    return 1\n"
-SECRET = "OUTSIDE_ROOT_SECRET_9f3a"
+OUTSIDE_MARKER = "outside_fixture_9f3a"
 EDITED_TAIL = "  # é"
 
 
@@ -182,8 +182,8 @@ async def test_symlink_outside_project_is_refused(
     root = tmp_path / "proj"
     _write_project(root)
     await _index(source_client, root, "one")
-    outside = tmp_path / "secret.py"
-    outside.write_text(f"x = '{SECRET}'\n", encoding="utf-8")
+    outside = tmp_path / "outside.py"
+    outside.write_text(f"x = '{OUTSIDE_MARKER}'\n", encoding="utf-8")
     listed = root / "spans.py"
     listed.unlink()
     listed.symlink_to(outside)
@@ -193,7 +193,7 @@ async def test_symlink_outside_project_is_refused(
     assert response.headers["cache-control"] == "no-store"
     body = response.json()["error"]
     assert body["code"] == "outside_root"
-    assert SECRET not in response.text
+    assert OUTSIDE_MARKER not in response.text
     assert str(tmp_path) not in response.text
     assert str(outside) not in response.text
 
@@ -205,18 +205,16 @@ async def test_symlink_outside_allowed_root_is_refused(
     root = tmp_path / "proj"
     _write_project(root)
     await _index(source_client, root, "one")
-    escaped = Path(os.environ.get("TMPDIR", "/tmp")) / "neurocode-source-escape.py"
-    escaped.write_text(f"y = '{SECRET}'\n", encoding="utf-8")
-    try:
+    with tempfile.TemporaryDirectory() as directory:
+        escaped = Path(directory) / "outside.py"
+        escaped.write_text(f"y = '{OUTSIDE_MARKER}'\n", encoding="utf-8")
         listed = root / "spans.py"
         listed.unlink()
         listed.symlink_to(escaped)
         response = await _get(source_client, "one::spans.py")
-    finally:
-        escaped.unlink(missing_ok=True)
     assert response.status_code == 403, response.text
     assert response.json()["error"]["code"] == "outside_root"
-    assert SECRET not in response.text
+    assert OUTSIDE_MARKER not in response.text
 
 
 async def test_moved_file_is_unavailable(
@@ -378,7 +376,7 @@ async def test_distinct_failures(
     combined = captured.out + captured.err
     assert str(tmp_path) not in combined
     assert "return inner()" not in combined
-    assert SECRET not in combined
+    assert OUTSIDE_MARKER not in combined
 
 
 async def test_oversized_file_is_not_read_into_the_response(

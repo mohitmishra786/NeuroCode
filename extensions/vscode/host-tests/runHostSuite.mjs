@@ -328,8 +328,9 @@ async function main() {
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ status: "restarted" }));
         } catch (err) {
-          res.writeHead(500);
-          res.end(String(err));
+          console.error("Test backend restart failed", err);
+          res.writeHead(500, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ status: "restart_failed" }));
         }
         return;
       }
