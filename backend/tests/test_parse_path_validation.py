@@ -56,3 +56,30 @@ def test_rejects_missing_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
 
     with pytest.raises(ValueError, match="does not exist"):
         validate_parse_directory(str(tmp_path / "nope"))
+
+
+async def test_tree_and_parse_enforce_same_roots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi import HTTPException
+    from pydantic import ValidationError
+
+    from api.routes.graph import ParseRequest, get_project_tree
+
+    root = tmp_path / "workspace"
+    sibling = tmp_path / "workspace-other"
+    root.mkdir()
+    sibling.mkdir()
+    link = root / "link"
+    link.symlink_to(sibling, target_is_directory=True)
+    monkeypatch.setenv("API_ALLOWED_PARSE_PATHS", str(root))
+
+    assert ParseRequest(path=str(root)).path == str(root.resolve())
+    assert (await get_project_tree(str(root)))["children"] == []
+    for path in (sibling, link, root / ".." / sibling.name, sibling / "missing"):
+        with pytest.raises(ValidationError, match="allowed"):
+            ParseRequest(path=str(path))
+        with pytest.raises(HTTPException) as exc:
+            await get_project_tree(str(path))
+        assert exc.value.status_code == 422
+        assert str(tmp_path) not in exc.value.detail

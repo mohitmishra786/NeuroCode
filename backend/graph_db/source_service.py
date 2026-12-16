@@ -370,8 +370,6 @@ async def _read_indexed_file(root_raw: str, relative_path: str, node_id: str) ->
         resolved = candidate.resolve()
     except OSError:
         _refuse(404, "unavailable", "Indexed file is not available", node_id=node_id)
-    if not resolved.exists():
-        _refuse(404, "unavailable", "Indexed file is not available", node_id=node_id)
     if not _contained(resolved, root) or not _under_allowed(resolved):
         _refuse(403, "outside_root", "Indexed file is outside the project", node_id=node_id)
     if not resolved.is_file():

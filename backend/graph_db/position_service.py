@@ -280,6 +280,10 @@ async def _resolve_once(
                 revision=revision,
             )
 
+        indexed_path = symbol_rows[0].get("relative_path")
+        if not isinstance(indexed_path, str) or indexed_path != relative_path:
+            _refuse(404, "unavailable", "Indexed file is not available", node_id=module_id)
+
         root_raw = str(file_data.get("root_path") or "")
         if not root_raw:
             _refuse(404, "unavailable", "Indexed file is not available", node_id=module_id)
@@ -298,7 +302,7 @@ async def _resolve_once(
             )
 
     try:
-        raw_bytes = await _read_indexed_file(root_raw, relative_path, module_id)
+        raw_bytes = await _read_indexed_file(root_raw, indexed_path, module_id)
         digest = hashlib.sha256(raw_bytes).hexdigest()
         if digest != content_hash:
             _refuse(
