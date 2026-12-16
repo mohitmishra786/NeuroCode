@@ -48,6 +48,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Skip test files",
     )
+    parse_p.add_argument(
+        "--project",
+        type=str,
+        default=None,
+        help="Explicit project key for ID scoping",
+    )
 
     sub.add_parser("version", help="Print version")
 
@@ -67,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
         # parse_codebase lives under scripts — import via runpy fallback
         try:
             result = asyncio.run(
-                _run_parse(args.path.resolve(), args.clear, args.exclude_tests)
+                _run_parse(args.path.resolve(), args.clear, args.exclude_tests, args.project)
             )
         except Exception as e:
             print(f"Parse failed: {e}", file=sys.stderr)
@@ -84,7 +90,9 @@ def main(argv: list[str] | None = None) -> int:
     return 1
 
 
-async def _run_parse(path: Path, clear: bool, exclude_tests: bool) -> dict[str, Any]:
+async def _run_parse(
+    path: Path, clear: bool, exclude_tests: bool, project_key: str | None = None
+) -> dict[str, Any]:
     """Import parse_codebase from scripts directory."""
     import importlib.util
 
@@ -101,6 +109,7 @@ async def _run_parse(path: Path, clear: bool, exclude_tests: bool) -> dict[str, 
         path,
         clear_existing=clear,
         exclude_tests=exclude_tests,
+        project_key=project_key,
     )
     return result
 

@@ -201,6 +201,12 @@ class HashCalculator(LoggerMixin):
         var_hashes = sorted(self.hash_variable(var) for var in func.variables)
         components.extend(var_hashes)
 
+        # Add sorted nested function hashes
+        nested_hashes = sorted(
+            self.hash_function(nested) for nested in func.nested_functions
+        )
+        components.extend(nested_hashes)
+
         # Add body hash if available
         if func.body_hash:
             components.append(func.body_hash)
@@ -293,9 +299,11 @@ class HashCalculator(LoggerMixin):
         for cls in module.classes:
             self._hash_class_recursive(cls, hashes)
 
-        # Hash all top-level functions
+        # Hash all top-level functions (also persists the hash on the model
+        # so it can be stored on the graph node)
         for func in module.functions:
             func_hash = self.hash_function(func)
+            func.hash = func_hash
             hashes[func.qualified_name] = func_hash
 
         # Hash all top-level variables
@@ -320,9 +328,10 @@ class HashCalculator(LoggerMixin):
         self, cls: ClassInfo, hashes: dict[str, str]
     ) -> str:
         """Recursively hash a class and all its contents."""
-        # Hash all methods
+        # Hash all methods (also persists hashes on the models)
         for method in cls.methods:
             method_hash = self.hash_function(method)
+            method.hash = method_hash
             hashes[method.qualified_name] = method_hash
 
         # Hash all class variables
@@ -335,8 +344,9 @@ class HashCalculator(LoggerMixin):
         for nested in cls.nested_classes:
             self._hash_class_recursive(nested, hashes)
 
-        # Hash the class itself
+        # Hash the class itself (persisted on the model for graph storage)
         class_hash = self.hash_class(cls)
+        cls.hash = class_hash
         hashes[cls.qualified_name] = class_hash
 
         return class_hash

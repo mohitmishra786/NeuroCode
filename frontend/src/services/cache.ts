@@ -233,6 +233,20 @@ class CacheService {
         return entry.children;
     }
 
+    async deleteChildren(parentId: string): Promise<void> {
+        /** Drop the cached children of one node (targeted invalidation). */
+        await this.init();
+        if (!this.db) return;
+        await this.db.delete('children', parentId);
+    }
+
+    async deleteNode(nodeId: string): Promise<void> {
+        /** Drop one cached node (targeted invalidation). */
+        await this.init();
+        if (!this.db) return;
+        await this.db.delete('nodes', nodeId);
+    }
+
     async setChildren(parentId: string, children: GraphNode[]): Promise<void> {
         await this.init();
         if (!this.db) return;

@@ -13,11 +13,14 @@ import {
     isValidAncestorsResponse,
     isValidSearchResult,
     isValidEdgeType,
+    isValidGitUnresolvedChangeType,
+    isValidGitUnresolvedChangeItem,
     parseApiNode,
     parseSearchResponse,
     parseRootNodesResponse,
     RELATIONSHIP_TYPE_VALUES,
     EDGE_TYPE_VALUES,
+    GIT_UNRESOLVED_CHANGE_TYPES,
 } from '../graph.types';
 import { ApiNode, SearchResponse, RootNodesResponse, RelationshipType, EdgeType } from '../graph.types';
 
@@ -103,6 +106,26 @@ describe('isValidApiNode', () => {
         expect(isValidApiNode({ id: 'test', name: 123 })).toBe(false);
         expect(isValidApiNode({ id: 'test', name: 'test', type: 'invalid' })).toBe(false);
         expect(isValidApiNode({ id: 'test', name: 'test', type: 'class', child_count: 'five' })).toBe(false);
+    });
+
+    it('should accept backend null optional fields (real /graph/root payload)', () => {
+        // The FastAPI NodeResponse serializes absent optionals as null.
+        const backendNode: unknown = {
+            id: 'e2e-live::demo_pkg',
+            name: 'demo_pkg',
+            type: 'package',
+            qualified_name: 'demo_pkg',
+            line_number: null,
+            docstring: 'Demo package.',
+            child_count: 5,
+            is_async: null,
+            is_method: null,
+            is_abstract: null,
+            complexity: null,
+            return_type: null,
+            type_hint: null,
+        };
+        expect(isValidApiNode(backendNode)).toBe(true);
     });
 });
 
@@ -281,5 +304,52 @@ describe('EDGE_TYPE_VALUES', () => {
         expect(EDGE_TYPE_VALUES).toContain('imports');
         expect(EDGE_TYPE_VALUES).toContain('inherits');
         expect(EDGE_TYPE_VALUES.length).toBe(4);
+    });
+});
+
+describe('GitUnresolvedChange validation', () => {
+    it('accepts all four unresolved change categories and rejects unknown ones', () => {
+        expect(GIT_UNRESOLVED_CHANGE_TYPES).toEqual([
+            'became_unresolved',
+            'newly_resolved',
+            'added_unresolved',
+            'removed_unresolved',
+        ]);
+        for (const t of GIT_UNRESOLVED_CHANGE_TYPES) {
+            expect(isValidGitUnresolvedChangeType(t)).toBe(true);
+            expect(
+                isValidGitUnresolvedChangeItem({
+                    change_type: t,
+                    ref_type: 'call',
+                    source_id: 'cmp::test_core.py::f',
+                    before_source_id: t === 'added_unresolved' ? null : 'cmp::test_core.py::f',
+                    after_source_id: t === 'removed_unresolved' ? null : 'cmp::test_core.py::f',
+                    reference_name: 'missing',
+                    relative_path: 'test_core.py',
+                    before_path: t === 'added_unresolved' ? null : 'test_core.py',
+                    after_path: t === 'removed_unresolved' ? null : 'test_core.py',
+                    line_number: 2,
+                    before_line_number: t === 'added_unresolved' ? null : 2,
+                    after_line_number: t === 'removed_unresolved' ? null : 2,
+                    side_availability:
+                        t === 'removed_unresolved'
+                            ? 'base'
+                            : t === 'added_unresolved'
+                              ? 'target'
+                              : 'both',
+                }),
+            ).toBe(true);
+        }
+        expect(isValidGitUnresolvedChangeType('fixed')).toBe(false);
+        expect(
+            isValidGitUnresolvedChangeItem({
+                change_type: 'fixed',
+                ref_type: 'call',
+                source_id: 'cmp::test_core.py::f',
+                reference_name: 'missing',
+                relative_path: 'test_core.py',
+                side_availability: 'base',
+            }),
+        ).toBe(false);
     });
 });

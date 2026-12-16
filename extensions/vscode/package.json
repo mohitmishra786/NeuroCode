@@ -1,0 +1,215 @@
+{
+  "name": "neurocode-local",
+  "displayName": "NeuroCode Local Impact",
+  "description": "Local Python static impact analysis, callers, callees, and potentially affected tests backed by a local NeuroCode API.",
+  "version": "0.1.0",
+  "publisher": "neurocode-local",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.96.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Other"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "NeuroCode requires a trusted workspace before mapping workspace folders to indexed local projects and querying the local API."
+    }
+  },
+  "activationEvents": [
+    "onLanguage:python",
+    "onView:neurocode.impactView"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "neurocode",
+          "title": "NeuroCode",
+          "icon": "$(type-hierarchy-sub)"
+        }
+      ]
+    },
+    "views": {
+      "neurocode": [
+        {
+          "id": "neurocode.impactView",
+          "name": "Change Impact"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "neurocode.selectProject",
+        "title": "Select Indexed Project",
+        "category": "NeuroCode",
+        "icon": "$(folder-library)"
+      },
+      {
+        "command": "neurocode.analyzeActiveSymbol",
+        "title": "Analyze Active Python Symbol",
+        "category": "NeuroCode",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "neurocode.showCallers",
+        "title": "Show Callers",
+        "category": "NeuroCode",
+        "icon": "$(call-incoming)"
+      },
+      {
+        "command": "neurocode.showCallees",
+        "title": "Show Callees",
+        "category": "NeuroCode",
+        "icon": "$(call-outgoing)"
+      },
+      {
+        "command": "neurocode.showAffectedTests",
+        "title": "Show Potentially Affected Tests",
+        "category": "NeuroCode",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "neurocode.refresh",
+        "title": "Refresh Analysis",
+        "category": "NeuroCode",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "neurocode.clearResults",
+        "title": "Clear Impact Results",
+        "category": "NeuroCode",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "neurocode.openLocation",
+        "title": "Open Symbol Location",
+        "category": "NeuroCode"
+      },
+      {
+        "command": "neurocode.loadMoreGroup",
+        "title": "Load More Impact Results",
+        "category": "NeuroCode"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "neurocode.analyzeActiveSymbol",
+          "when": "editorLangId == python",
+          "group": "neurocode@1"
+        },
+        {
+          "command": "neurocode.showCallers",
+          "when": "editorLangId == python",
+          "group": "neurocode@2"
+        },
+        {
+          "command": "neurocode.showCallees",
+          "when": "editorLangId == python",
+          "group": "neurocode@3"
+        },
+        {
+          "command": "neurocode.showAffectedTests",
+          "when": "editorLangId == python",
+          "group": "neurocode@4"
+        },
+        {
+          "command": "neurocode.selectProject",
+          "when": "editorLangId == python",
+          "group": "neurocode@5"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "neurocode.analyzeActiveSymbol",
+          "when": "view == neurocode.impactView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "neurocode.refresh",
+          "when": "view == neurocode.impactView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "neurocode.selectProject",
+          "when": "view == neurocode.impactView",
+          "group": "navigation@3"
+        },
+        {
+          "command": "neurocode.clearResults",
+          "when": "view == neurocode.impactView",
+          "group": "navigation@4"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "neurocode.analyzeActiveSymbol",
+        "key": "ctrl+alt+n",
+        "mac": "cmd+alt+n",
+        "when": "editorTextFocus && editorLangId == python"
+      }
+    ],
+    "configuration": {
+      "title": "NeuroCode",
+      "properties": {
+        "neurocode.apiBaseUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:8000",
+          "description": "Base URL of the local NeuroCode FastAPI server (must use http:// or https://). Only metadata and file-relative coordinates are queried; no source code or telemetry is transmitted."
+        },
+        "neurocode.requestTimeoutMs": {
+          "type": "integer",
+          "default": 5000,
+          "minimum": 500,
+          "maximum": 60000,
+          "description": "Timeout in milliseconds for each local NeuroCode HTTP API request."
+        },
+        "neurocode.defaultDepth": {
+          "type": "integer",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 10,
+          "description": "Default dependency traversal depth for Analyze Active Python Symbol and Affected Tests."
+        },
+        "neurocode.pageSize": {
+          "type": "integer",
+          "default": 100,
+          "minimum": 10,
+          "maximum": 500,
+          "description": "Maximum impact items fetched per page when loading or expanding evidence groups."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "lint": "eslint src host-tests",
+    "type-check": "tsc --noEmit && tsc -p tsconfig.host.json --noEmit",
+    "build": "node scripts/build.mjs",
+    "build:host-tests": "tsc -p tsconfig.host.json",
+    "test": "vitest run",
+    "package": "node scripts/build.mjs --production && vsce package --no-dependencies --allow-missing-repository -o artifacts/neurocode-local-0.1.0.vsix",
+    "test:host": "node host-tests/runHostSuite.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.21.0",
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^22.13.4",
+    "@types/vscode": "^1.96.0",
+    "@types/ws": "^8.5.14",
+    "@vscode/vsce": "^3.2.2",
+    "esbuild": "^0.25.0",
+    "eslint": "^9.21.0",
+    "mocha": "^11.1.0",
+    "typescript": "^5.7.3",
+    "typescript-eslint": "^8.24.1",
+    "vitest": "^3.0.7"
+  }
+}

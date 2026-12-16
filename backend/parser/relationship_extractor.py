@@ -1,7 +1,14 @@
 """
-NeuroCode Relationship Extractor.
+NeuroCode Relationship Extractor (legacy).
 
-Builds bidirectional relationships between code elements.
+Builds relationships between code elements from per-file parses.
+
+NOTE: This extractor is retained as a low-level utility for single-module
+analysis. It is NOT part of the canonical ingestion pipeline: its resolver
+falls back to global bare-name matching and its INSTANTIATES edges are a
+capitalization heuristic, both of which can misattribute relationships.
+Canonical graph ingestion uses ``parser.project_parser.ProjectParser``
+(see docs/ARCHITECTURE.md). Do not use this module to populate the graph.
 Requires Python 3.11+.
 """
 

@@ -5,6 +5,8 @@ FastAPI application with CORS, error handling, rate limiting, and lifecycle mana
 Requires Python 3.11+.
 """
 
+import asyncio
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -19,6 +21,10 @@ from api.middleware.request_id import RequestIDMiddleware
 from graph_db.neo4j_client import Neo4jClient
 from utils.config import get_settings
 from utils.logger import configure_logging, get_logger
+
+# Bounded startup retry window for the Neo4j connection: Docker Compose and
+# CI containers need tens of seconds before Bolt accepts handshakes.
+NEO4J_STARTUP_RETRY_SECONDS = 90.0
 
 # Initialize logging
 configure_logging()
@@ -40,15 +46,25 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         environment=settings.environment,
     )
 
-    # Initialize Neo4j client
+    # Initialize Neo4j client. Containers (Compose, CI) commonly need tens
+    # of seconds before Bolt accepts handshakes; retry for a bounded
+    # window instead of degrading on the first failure.
     neo4j_client = Neo4jClient()
+    connected = False
     try:
-        connected = await neo4j_client.connect(timeout=10.0)
+        connection_deadline = time.monotonic() + NEO4J_STARTUP_RETRY_SECONDS
+        while True:
+            connected = await neo4j_client.connect(timeout=10.0)
+            if connected or time.monotonic() >= connection_deadline:
+                break
+            logger.info("neo4j_not_ready_retrying")
+            await asyncio.sleep(2.0)
         if connected:
             await neo4j_client.initialize_schema()
             set_neo4j_client(neo4j_client)
         else:
             logger.warning("neo4j_connection_failed_or_incomplete")
+            await neo4j_client.close()
             set_neo4j_client(None)
     except Exception as e:
         logger.error("neo4j_initialization_failed", error=str(e))
@@ -56,10 +72,22 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await neo4j_client.close()
         set_neo4j_client(None)
 
+    # Resume file watchers for every indexed project. Watching is the
+    # live-update path: debounced events flow into the incremental update
+    # pipeline and broadcast the committed revision over WebSocket.
+    from watcher.service import get_watch_service
+
+    watch_service = get_watch_service()
+    watch_service.bind_event_loop(asyncio.get_running_loop())
+    active_client = get_neo4j_client()
+    if active_client is not None:
+        await watch_service.start_all_indexed(active_client)
+
     yield
 
-    # Cleanup - close all Neo4j clients to prevent leaks
+    # Cleanup - stop watchers, close all Neo4j clients to prevent leaks
     logger.info("shutting_down_application")
+    watch_service.stop_all()
     await Neo4jClient.close_all()
 
 
@@ -126,11 +154,18 @@ def create_app() -> FastAPI:
     async def http_exception_handler(
         request: Request, exc: HTTPException
     ) -> JSONResponse:
+        headers = None
+        if (
+            request.url.path.startswith("/graph/source/")
+            or request.url.path == "/graph/symbol-at-position"
+        ):
+            headers = {"Cache-Control": "no-store"}
         return JSONResponse(
             status_code=exc.status_code,
             content={
                 "error": exc.detail if isinstance(exc.detail, dict) else {"message": exc.detail},
             },
+            headers=headers,
         )
 
     # Health check endpoint (with rate limiting)

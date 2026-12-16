@@ -9,6 +9,7 @@ import { memo, useCallback } from 'react';
 import { Handle, Position, NodeProps } from 'reactflow';
 import { NodeType, isValidNodeType } from '@/types/graph.types';
 import { NODE_COLORS, useTreeStore } from '@/stores/treeStore';
+import { useImpactStore } from '@/stores/impactStore';
 
 interface CircleNodeData {
     readonly label: string;
@@ -50,6 +51,11 @@ function CircleNodeComponent({ id, data, selected }: NodeProps<CircleNodeData>) 
     const toggleNode = useTreeStore((state) => state.toggleNode);
     const selectNode = useTreeStore((state) => state.selectNode);
     const isExpanding = useTreeStore((state) => state.isExpanding.has(id));
+    const isImpactTarget = useImpactStore(
+        (state) => state.analyzedNodeId === id && state.result !== null,
+    );
+    const isImpactHighlighted = useImpactStore((state) => state.highlightedNodeIds.has(id));
+    const isFocusedPathNode = useImpactStore((state) => state.focusedNodeIds.has(id));
 
     const label = data?.label ?? 'Unknown';
     const validatedNodeType = validateNodeType(data?.nodeType);
@@ -86,7 +92,7 @@ function CircleNodeComponent({ id, data, selected }: NodeProps<CircleNodeData>) 
 
     return (
         <div
-            className={`circle-node ${selected ? 'selected' : ''} ${isExpanded ? 'expanded' : ''}`}
+            className={`circle-node ${selected ? 'selected' : ''} ${isExpanded ? 'expanded' : ''} ${isImpactTarget ? 'impact-target' : ''} ${isImpactHighlighted ? 'impact-highlighted' : ''} ${isFocusedPathNode ? 'impact-path-focused' : ''}`}
             onClick={handleClick}
             onDoubleClick={handleDoubleClick}
             onKeyDown={(e) => {

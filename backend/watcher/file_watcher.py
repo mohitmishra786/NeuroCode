@@ -103,11 +103,28 @@ class PythonFileHandler(FileSystemEventHandler, LoggerMixin):
 
     def on_moved(self, event: FileMovedEvent | DirMovedEvent) -> None:
         """Handle file/directory move/rename."""
-        if isinstance(event, DirMovedEvent):
-            return
-
         src_path = os.fsdecode(event.src_path)
         dest_path = os.fsdecode(event.dest_path)
+
+        if isinstance(event, DirMovedEvent):
+            # A directory moved: every Python file under the destination is
+            # new; its counterpart under the source is gone. Reconstruct
+            # the old paths from the new layout so the incremental update
+            # deletes the stale module IDs.
+            src_dir = Path(src_path)
+            dest_dir = Path(dest_path)
+            if self._should_ignore(dest_path):
+                return
+            for new_file in sorted(dest_dir.rglob("*.py")):
+                try:
+                    rel = new_file.relative_to(dest_dir)
+                except ValueError:
+                    continue
+                old_file = src_dir / rel
+                if not self._should_ignore(str(old_file)):
+                    self._debouncer.debounce(old_file, "deleted")
+                self._debouncer.debounce(new_file, "created")
+            return
 
         # Handle source as deleted
         if self._is_python_file(src_path) and not self._should_ignore(src_path):

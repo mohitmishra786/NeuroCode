@@ -170,7 +170,9 @@ body {
 }
 
 .sidebar {
-  width: 360px;
+  width: 390px;
+  display: flex;
+  flex-direction: column;
   background: var(--color-surface-glass);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
@@ -1111,14 +1113,14 @@ body {
   flex-direction: column;
   gap: var(--space-lg);
   padding: var(--space-lg);
-  height: 100%;
-  overflow-y: auto;
+  flex-shrink: 0;
 }
 
 .node-info-panel-empty {
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: var(--space-md) var(--space-lg);
 }
 
 .node-info-panel-empty .empty-state {
@@ -1562,4 +1564,958 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* ===== Impact Highlighting on Graph ===== */
+.circle-node.impact-highlighted .circle-node-circle {
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.55), 0 4px 16px rgba(245, 158, 11, 0.35) !important;
+}
+
+.circle-node.impact-target .circle-node-circle {
+  box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.75), 0 4px 20px rgba(16, 185, 129, 0.45) !important;
+}
+
+.circle-node.impact-path-focused .circle-node-circle {
+  box-shadow: 0 0 0 4px var(--color-accent), 0 0 18px var(--color-accent) !important;
+}
+
+/* ===== Source panel ===== */
+.source-panel {
+  position: fixed;
+  top: 72px;
+  right: 24px;
+  z-index: 30;
+  width: min(640px, calc(100vw - 48px));
+  max-height: calc(100vh - 96px);
+  overflow: auto;
+  padding: var(--space-lg);
+  background: var(--color-surface);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  box-shadow: 0 12px 40px var(--color-shadow);
+}
+
+.source-panel-header,
+.source-actions,
+.source-path {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.source-panel-header {
+  justify-content: space-between;
+}
+
+.source-panel h2,
+.source-path {
+  margin: 0;
+}
+
+.source-revision,
+.source-gutter {
+  color: var(--color-text-secondary);
+}
+
+.source-actions {
+  flex-wrap: wrap;
+  margin: var(--space-sm) 0;
+}
+
+.source-actions button,
+.source-retry,
+.source-close,
+.source-editor {
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-hover);
+  color: var(--color-text);
+  border-radius: 8px;
+  padding: 4px 8px;
+  font: inherit;
+  text-decoration: none;
+}
+
+.source-root {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: var(--space-sm);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+
+.source-root input {
+  font: inherit;
+  color: var(--color-text);
+  background: var(--color-background);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 6px 8px;
+}
+
+.source-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  background: var(--color-background);
+  border-radius: 8px;
+  padding: var(--space-sm);
+  overflow: auto;
+}
+
+.source-line {
+  display: flex;
+  gap: var(--space-sm);
+  white-space: pre;
+}
+
+.source-gutter {
+  width: 2.5rem;
+  text-align: right;
+  user-select: none;
+}
+
+.source-selected {
+  background: rgba(16, 185, 129, 0.35);
+}
+
+.source-token-keyword { color: #c084fc; }
+.source-token-string { color: #86efac; }
+.source-token-comment { color: #94a3b8; }
+.source-token-number { color: #fdba74; }
+.source-token-decorator { color: #93c5fd; }
+
+.source-status-error { color: var(--color-error); }
+
+.search-result-row {
+  display: flex;
+  align-items: stretch;
+}
+
+.search-result-row .search-result-item {
+  flex: 1;
+}
+
+/* ===== Impact Analysis Panel ===== */
+.impact-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  padding: var(--space-lg);
+  border-top: 1px solid var(--color-border);
+  flex-shrink: 0;
+}
+
+.impact-panel-header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.impact-panel-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+
+.impact-panel-title-row h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text);
+}
+
+.impact-revision-badge {
+  font-size: 11px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-hover);
+  border: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+}
+
+.impact-panel-actions {
+  display: flex;
+  gap: var(--space-sm);
+}
+
+.impact-btn {
+  padding: 7px 12px;
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid var(--color-border);
+  transition: all var(--transition-fast);
+}
+
+.impact-btn:focus-visible,
+.impact-filter-chip:focus-visible,
+.impact-depth-select:focus-visible,
+.impact-item-link:focus-visible,
+.impact-path-node:focus-visible,
+.impact-path-highlight-btn:focus-visible,
+.impact-target-link:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.impact-btn-primary {
+  flex: 1;
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: white;
+}
+
+.impact-btn-primary:hover:not(:disabled) {
+  background: var(--color-accent-hover);
+}
+
+.impact-btn-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.impact-btn-secondary {
+  background: var(--color-surface-hover);
+  color: var(--color-text);
+}
+
+.impact-btn-secondary:hover {
+  border-color: var(--color-accent);
+}
+
+.impact-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-text-muted);
+  line-height: 1.5;
+}
+
+.impact-controls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.impact-control-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+
+.impact-control-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.impact-depth-select {
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 12px;
+}
+
+.impact-rel-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.impact-filter-chip {
+  padding: 4px 9px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.impact-filter-chip.active {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: white;
+}
+
+.impact-loading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  padding: var(--space-sm) 0;
+}
+
+.impact-banner {
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.impact-banner p {
+  margin: 0;
+}
+
+.impact-banner-error {
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  color: var(--color-text);
+}
+
+.impact-banner-warning {
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  color: var(--color-text);
+}
+
+.impact-banner-info {
+  background: rgba(99, 102, 241, 0.14);
+  border: 1px solid rgba(99, 102, 241, 0.35);
+  color: var(--color-text);
+}
+
+.impact-results {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.impact-target-summary {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  word-break: break-all;
+}
+
+.impact-target-label {
+  font-weight: 600;
+}
+
+.impact-target-link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--color-accent);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  cursor: pointer;
+  text-decoration: underline;
+  text-align: left;
+}
+
+.impact-disclaimer {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--color-text-muted);
+  padding: var(--space-xs) var(--space-sm);
+  background: var(--color-surface);
+  border-left: 2px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+
+.impact-empty {
+  padding: var(--space-md);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.impact-sections {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.impact-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs);
+  margin-bottom: 6px;
+}
+
+.impact-section-header h3 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.impact-count {
+  color: var(--color-text-muted);
+  font-weight: 500;
+}
+
+.impact-heuristic-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: var(--radius-full);
+  background: rgba(245, 158, 11, 0.16);
+  color: #f59e0b;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
+.impact-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.impact-item {
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.impact-item-active {
+  border-color: var(--color-accent);
+}
+
+.impact-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs);
+}
+
+.impact-item-link {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--color-text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+}
+
+.impact-item-link:hover .impact-item-name {
+  color: var(--color-accent);
+  text-decoration: underline;
+}
+
+.impact-node-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.impact-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.impact-item-badges {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.impact-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-hover);
+  color: var(--color-text-secondary);
+}
+
+.impact-item-location {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--color-text-muted);
+  word-break: break-all;
+}
+
+.impact-item-reason {
+  font-size: 11px;
+  color: var(--color-text-secondary);
+  line-height: 1.4;
+}
+
+.impact-path {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--color-border);
+  font-size: 11px;
+}
+
+.impact-path-highlight-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.impact-path-steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+}
+
+.impact-path-segment {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.impact-path-node {
+  background: var(--color-surface-hover);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: 1px 5px;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.impact-path-node:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.impact-path-edge {
+  font-size: 10px;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+}
+
+/* ===== Git Comparison Panel & Bound Source Header ===== */
+.git-toggle-btn.active {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: #ffffff;
+}
+
+.git-compare-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  padding: var(--space-md);
+  height: 100%;
+  overflow-y: auto;
+}
+
+.git-compare-panel button:focus-visible,
+.git-compare-panel select:focus-visible,
+.git-compare-panel input:focus-visible,
+.source-panel button:focus-visible,
+.source-panel input:focus-visible,
+.source-panel a:focus-visible,
+.git-toggle-btn:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.git-compare-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+
+.git-compare-header h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.git-close-btn,
+.git-swap-btn,
+.git-run-btn,
+.git-check-wt-btn,
+.source-side-btn {
+  padding: 5px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.git-run-btn {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: #ffffff;
+}
+
+.git-run-btn:disabled,
+.git-swap-btn:disabled,
+.source-side-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.git-controls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.git-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+
+.git-field label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.git-field select,
+.git-field input,
+.git-filter-bar select,
+.git-filter-bar input {
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 12px;
+  min-width: 0;
+}
+
+.git-endpoints-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.git-options-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.git-depth-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.git-rel-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.git-actions-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.git-status-banner {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.git-direction-card {
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.git-direction-meta {
+  font-size: 11px;
+  color: var(--color-text-muted);
+}
+
+.git-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.git-stat {
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.git-stat-val {
+  font-size: 13px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+}
+
+.git-stat-lbl {
+  font-size: 10px;
+  color: var(--color-text-muted);
+}
+
+.git-filter-bar {
+  display: flex;
+  gap: 6px;
+}
+
+.git-filter-bar input {
+  flex: 1;
+}
+
+.git-results {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.git-section h3 {
+  margin: 0 0 6px 0;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--color-text-secondary);
+}
+
+.git-list,
+.git-impact-sublist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.git-change-item,
+.git-impact-group {
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.git-change-head,
+.git-impact-group-head,
+.git-impact-row-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.git-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: var(--radius-full);
+}
+
+.git-badge-added {
+  background: rgba(16, 185, 129, 0.16);
+  color: #10b981;
+}
+
+.git-badge-removed {
+  background: rgba(239, 68, 68, 0.16);
+  color: #ef4444;
+}
+
+.git-badge-modified {
+  background: rgba(245, 158, 11, 0.16);
+  color: #f59e0b;
+}
+
+.git-badge-moved,
+.git-badge-renamed {
+  background: rgba(99, 102, 241, 0.16);
+  color: #818cf8;
+}
+
+.git-badge-shifted {
+  background: rgba(148, 163, 184, 0.18);
+  color: var(--color-text-secondary);
+}
+
+.git-kind-pill,
+.git-side-pill,
+.git-evidence-pill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-hover);
+  color: var(--color-text-secondary);
+}
+
+.git-side-pill[data-side='base'] {
+  border: 1px solid rgba(239, 68, 68, 0.35);
+}
+
+.git-side-pill[data-side='target'] {
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+
+.git-sym-name {
+  font-size: 13px;
+  word-break: break-word;
+}
+
+.git-change-paths,
+.git-evidence,
+.git-impact-reason,
+.git-empty-sub {
+  font-size: 11px;
+  color: var(--color-text-secondary);
+  word-break: break-all;
+}
+
+.git-source-actions,
+.git-edge-dir {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.git-link-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--color-accent);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: underline;
+  text-align: left;
+  word-break: break-all;
+}
+
+.git-impact-row {
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-hover);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.git-path-steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+}
+
+.git-tests-block {
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.git-tests-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.git-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.source-git-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-hover);
+  font-size: 11px;
+}
+
+.source-git-badge {
+  font-weight: 700;
+}
+
+.source-git-snapshot {
+  font-family: var(--font-mono);
+  color: var(--color-text-muted);
+}
+
+.source-git-switcher {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.source-side-btn.active {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: #ffffff;
 }

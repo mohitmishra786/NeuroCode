@@ -31,6 +31,7 @@ logger = get_logger("parse_deep")
 async def parse_project(
     root_path: Path,
     clear_existing: bool = False,
+    project_key: str | None = None,
 ) -> dict:
     """
     Parse a Python project using deep symbol resolution.
@@ -38,6 +39,7 @@ async def parse_project(
     Args:
         root_path: Path to the Python project
         clear_existing: Whether to clear existing graph data
+        project_key: Optional explicit project key for ID scoping
 
     Returns:
         Dictionary with parsing statistics
@@ -47,7 +49,7 @@ async def parse_project(
     logger.info("starting_deep_parse", path=str(root_path))
     
     # Initialize the project parser
-    parser = ProjectParser(root_path)
+    parser = ProjectParser(root_path, project_key=project_key)
     
     # Execute 3-pass parsing
     packages, modules, relationships = parser.parse_project()
@@ -67,7 +69,8 @@ async def parse_project(
     if not modules and not packages:
         return {"error": "No modules parsed", "errors": parser.errors}
     
-    # Connect to Neo4j and store
+    # Connect to Neo4j and store: reconciled full ingestion, one
+    # transaction (the same path as the REST API).
     logger.info("connecting_to_neo4j")
     client = Neo4jClient()
     
@@ -80,17 +83,13 @@ async def parse_project(
         
         await client.initialize_schema()
         
-        # Store packages first
-        logger.info("storing_packages", count=len(packages))
-        packages_created = await client.bulk_create_packages(packages)
+        from graph_db.ingest import store_project_index
         
-        # Store nodes
-        logger.info("storing_nodes", count=len(modules))
-        nodes_created = await client.bulk_create_nodes(modules)
-        
-        # Store relationships
-        logger.info("storing_relationships", count=len(relationships))
-        rels_created = await client.bulk_create_relationships(relationships)
+        stats = await store_project_index(
+            client, parser.project, packages, modules, relationships,
+            root_dir=parser.root,
+            parse_errors=parser.errors or None,
+        )
         
         total_time = time.perf_counter() - start_time
         
@@ -100,12 +99,15 @@ async def parse_project(
             if r.relationship_type.value == "calls" and "::" in r.source_id
         )
         
-        stats = {
+        result = {
             "status": "completed",
-            "packages_created": packages_created,
+            "packages_created": len(packages),
             "modules_parsed": len(modules),
-            "nodes_created": nodes_created,
-            "relationships_created": rels_created,
+            "nodes_created": stats.nodes_created,
+            "relationships_created": stats.relationships_created,
+            "modules_deleted": stats.modules_deleted,
+            "symbols_deleted": stats.symbols_deleted,
+            "revision": stats.revision,
             "symbols_resolved": len(parser.symbols),
             "cross_file_calls": cross_file_calls,
             "errors": parser.errors,
@@ -113,8 +115,8 @@ async def parse_project(
             "total_time_seconds": round(total_time, 2),
         }
         
-        logger.info("parsing_complete", **stats)
-        return stats
+        logger.info("parsing_complete", **result)
+        return result
     
     finally:
         await client.close()
@@ -136,18 +138,12 @@ def main() -> None:
         help="Clear existing graph data before parsing",
     )
     arg_parser.add_argument(
-        "--max-depth",
-        type=int,
+        "--project",
+        type=str,
         default=None,
-        help="Maximum depth to parse (e.g., 2 = packages/modules and classes, 3 = include methods)",
+        help="Explicit project key for ID scoping (defaults to the git origin remote, or the directory name)",
     )
-    arg_parser.add_argument(
-        "--include-variables",
-        action="store_true",
-        default=False,
-        help="Include module and class variables in the graph (can increase noise)",
-    )
-    
+
     args = arg_parser.parse_args()
     
     if not args.path.exists():
@@ -159,7 +155,7 @@ def main() -> None:
         sys.exit(1)
     
     try:
-        result = asyncio.run(parse_project(args.path, clear_existing=args.clear))
+        result = asyncio.run(parse_project(args.path, clear_existing=args.clear, project_key=args.project))
         
         if "error" in result:
             print(f"Error: {result['error']}")

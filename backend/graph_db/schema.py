@@ -13,6 +13,7 @@ from typing import Any
 class NodeLabel(StrEnum):
     """Node labels in the graph."""
 
+    PROJECT = "Project"
     PACKAGE = "Package"
     MODULE = "Module"
     CLASS = "Class"
@@ -77,6 +78,18 @@ class GraphSchema:
 
     # Node type definitions
     NODES: dict[NodeLabel, NodeDefinition] = {
+        NodeLabel.PROJECT: NodeDefinition(
+            label=NodeLabel.PROJECT,
+            description="Indexed project (repository) scoping all its nodes",
+            properties=(
+                PropertyDefinition("id", "string", required=True, unique=True, indexed=True),
+                PropertyDefinition("name", "string", required=True, indexed=True),
+                PropertyDefinition("root_path", "string", required=True, indexed=True),
+                PropertyDefinition("remote_url", "string"),
+                PropertyDefinition("index_version", "int"),
+                PropertyDefinition("last_indexed", "datetime"),
+            ),
+        ),
         NodeLabel.PACKAGE: NodeDefinition(
             label=NodeLabel.PACKAGE,
             description="Python package (directory with __init__.py)",
@@ -102,6 +115,14 @@ class GraphSchema:
                 PropertyDefinition("lines_of_code", "int"),
                 PropertyDefinition("docstring", "string"),
                 PropertyDefinition("last_modified", "datetime"),
+                PropertyDefinition("module_id", "string", indexed=True),
+                PropertyDefinition("relative_path", "string"),
+                PropertyDefinition("start_line", "int"),
+                PropertyDefinition("start_column", "int"),
+                PropertyDefinition("end_line", "int"),
+                PropertyDefinition("end_column", "int"),
+                PropertyDefinition("start_byte", "int"),
+                PropertyDefinition("end_byte", "int"),
             ),
         ),
         NodeLabel.CLASS: NodeDefinition(
@@ -116,6 +137,14 @@ class GraphSchema:
                 PropertyDefinition("bases", "json"),  # List of base class names
                 PropertyDefinition("line_number", "int"),
                 PropertyDefinition("docstring", "string"),
+                PropertyDefinition("module_id", "string", indexed=True),
+                PropertyDefinition("relative_path", "string"),
+                PropertyDefinition("start_line", "int"),
+                PropertyDefinition("start_column", "int"),
+                PropertyDefinition("end_line", "int"),
+                PropertyDefinition("end_column", "int"),
+                PropertyDefinition("start_byte", "int"),
+                PropertyDefinition("end_byte", "int"),
             ),
         ),
         NodeLabel.FUNCTION: NodeDefinition(
@@ -137,6 +166,14 @@ class GraphSchema:
                 PropertyDefinition("complexity", "int", default=1),
                 PropertyDefinition("line_number", "int"),
                 PropertyDefinition("docstring", "string"),
+                PropertyDefinition("module_id", "string", indexed=True),
+                PropertyDefinition("relative_path", "string"),
+                PropertyDefinition("start_line", "int"),
+                PropertyDefinition("start_column", "int"),
+                PropertyDefinition("end_line", "int"),
+                PropertyDefinition("end_column", "int"),
+                PropertyDefinition("start_byte", "int"),
+                PropertyDefinition("end_byte", "int"),
             ),
         ),
         NodeLabel.VARIABLE: NodeDefinition(
@@ -151,6 +188,14 @@ class GraphSchema:
                 PropertyDefinition("initial_value", "string"),
                 PropertyDefinition("is_constant", "boolean", default=False),
                 PropertyDefinition("line_number", "int"),
+                PropertyDefinition("module_id", "string", indexed=True),
+                PropertyDefinition("relative_path", "string"),
+                PropertyDefinition("start_line", "int"),
+                PropertyDefinition("start_column", "int"),
+                PropertyDefinition("end_line", "int"),
+                PropertyDefinition("end_column", "int"),
+                PropertyDefinition("start_byte", "int"),
+                PropertyDefinition("end_byte", "int"),
             ),
         ),
     }
@@ -262,7 +307,7 @@ class GraphSchema:
         # Full-text search index for names
         statements.append(
             "CREATE FULLTEXT INDEX node_name_search IF NOT EXISTS "
-            "FOR (n:Package|Module|Class|Function|Variable) ON EACH [n.name, n.qualified_name]"
+            "FOR (n:Project|Package|Module|Class|Function|Variable) ON EACH [n.name, n.qualified_name]"
         )
 
         return statements

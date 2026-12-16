@@ -6,6 +6,15 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useWebSocket } from '../useWebSocket';
 
+// Mock the tree store actions so the hook renders without a real store.
+vi.mock('@/stores/treeStore', () => ({
+    useTreeStore: (selector: (s: Record<string, unknown>) => unknown) =>
+        selector({
+            applyGraphUpdate: vi.fn(),
+            refreshAfterReconnect: vi.fn(),
+        }),
+}));
+
 describe('useWebSocket', () => {
     beforeEach(() => {
         vi.clearAllMocks();
@@ -59,9 +68,7 @@ describe('useWebSocket', () => {
 
             expect(typeof result.current.connect).toBe('function');
         });
-    });
 
-    describe('disconnect function', () => {
         it('should return disconnect function', () => {
             const { result } = renderHook(() => useWebSocket({ url: 'ws://test.local/ws' }));
 

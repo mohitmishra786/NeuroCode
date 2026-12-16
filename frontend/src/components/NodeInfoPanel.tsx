@@ -3,6 +3,7 @@
  */
 
 import { useTreeStore, NODE_COLORS } from '@/stores/treeStore';
+import { useSourceStore } from '@/stores/sourceStore';
 
 export function NodeInfoPanel() {
     const selectedNodeId = useTreeStore((state) => state.selectedNodeId);
@@ -11,6 +12,7 @@ export function NodeInfoPanel() {
     const isExpanding = useTreeStore((state) => state.isExpanding);
     const expandNode = useTreeStore((state) => state.expandNode);
     const collapseNode = useTreeStore((state) => state.collapseNode);
+    const openSource = useSourceStore((state) => state.open);
 
     const selectedNode = selectedNodeId ? getNode(selectedNodeId) : null;
     const expanded = selectedNodeId ? isExpanded(selectedNodeId) : false;
@@ -52,6 +54,16 @@ export function NodeInfoPanel() {
             {selectedNode.qualifiedName && (
                 <div className="node-info-qualified">{selectedNode.qualifiedName}</div>
             )}
+
+            <div className="node-info-actions">
+                <button
+                    type="button"
+                    className="node-info-action"
+                    onClick={() => void openSource(selectedNode.id)}
+                >
+                    View source
+                </button>
+            </div>
 
             <div className="node-info-stats">
                 {selectedNode.childCount > 0 && (

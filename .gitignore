@@ -54,6 +54,8 @@ coverage/
 # IDEs
 .idea/
 .vscode/
+!extensions/vscode/.vscode/
+!extensions/vscode/.vscode/**
 *.swp
 *.swo
 *~
@@ -88,3 +90,9 @@ vaak/
 # Local first_run runtime files
 .neurocode-*.pid
 .neurocode-*.log
+
+# VS Code extension build & packaging artifacts
+*.vsix
+extensions/vscode/out/
+extensions/vscode/out-host-tests/
+extensions/vscode/artifacts/

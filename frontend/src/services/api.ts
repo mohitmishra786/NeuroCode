@@ -10,6 +10,19 @@ import {
     ReferencesResponse,
     GraphNode,
     ProjectTreeNode,
+    ImpactAnalysisResponse,
+    ImpactRelationshipType,
+    CallersResponse,
+    CalleesResponse,
+    DependencyPathResponse,
+    AffectedTestsResponse,
+    SourceExcerpt,
+    ProjectsListResponse,
+    GitRefsResponse,
+    GitCompareRequest,
+    GitCompareResponse,
+    GitSourceRequest,
+    GitSourceExcerpt,
     isValidApiNode,
     isValidSearchResponse,
     isValidRootNodesResponse,
@@ -122,6 +135,58 @@ async function fetchJson<T>(
 
     const json = JSON.parse(text);
     return json as T;
+}
+
+async function fetchNoStoreJson<T>(
+    url: string,
+    fallbackErrorMessage: string,
+    options?: RequestInit & { signal?: AbortSignal },
+): Promise<T> {
+    const response = await fetch(url, {
+        ...options,
+        signal: options?.signal,
+        cache: 'no-store',
+        headers: {
+            Accept: 'application/json',
+            ...(options?.body ? { 'Content-Type': 'application/json' } : {}),
+            ...options?.headers,
+        },
+    });
+    const raw = await response.text();
+    let payload: {
+        detail?: string;
+        message?: string;
+        error?: {
+            code?: string;
+            message?: string;
+            retryable?: boolean;
+            revision?: number;
+            project?: string;
+            relative_path?: string;
+        };
+    } = {};
+    if (raw) {
+        try {
+            payload = JSON.parse(raw) as typeof payload;
+        } catch {
+            payload = {};
+        }
+    }
+    if (!response.ok) {
+        const error = payload.error;
+        throw new ApiError(
+            response.status,
+            error?.message || payload.message || payload.detail || fallbackErrorMessage,
+            {
+                code: error?.code,
+                retryable: error?.retryable === true,
+                revision: error?.revision,
+                project: error?.project,
+                relativePath: error?.relative_path,
+            },
+        );
+    }
+    return (raw ? JSON.parse(raw) : {}) as T;
 }
 
 function apiNodeToGraphNode(node: ApiNode, isExpanded = false): GraphNode {
@@ -348,6 +413,192 @@ export const api = {
      */
     async healthCheck(): Promise<{ status: string; version: string; neo4j: string }> {
         return fetchJson(`${API_BASE}/health`);
+    },
+
+    /**
+     * Bounded static change-impact analysis for a node
+     */
+    async getImpact(
+        nodeId: string,
+        options?: {
+            maxDepth?: number;
+            relationships?: readonly ImpactRelationshipType[];
+            project?: string;
+            limit?: number;
+            offset?: number;
+            signal?: AbortSignal;
+        },
+    ): Promise<ImpactAnalysisResponse> {
+        const encodedId = nodeId.split('/').map(encodeURIComponent).join('/');
+        const params = new URLSearchParams();
+        if (options?.maxDepth !== undefined) {
+            params.set('max_depth', String(options.maxDepth));
+        }
+        if (options?.relationships && options.relationships.length > 0) {
+            params.set('relationships', options.relationships.join(','));
+        }
+        if (options?.project) {
+            params.set('project', options.project);
+        }
+        if (options?.limit !== undefined) {
+            params.set('limit', String(options.limit));
+        }
+        if (options?.offset !== undefined) {
+            params.set('offset', String(options.offset));
+        }
+        const qs = params.toString();
+        const url = `${API_BASE}/graph/impact/${encodedId}${qs ? `?${qs}` : ''}`;
+        return fetchJson<ImpactAnalysisResponse>(url, { signal: options?.signal });
+    },
+
+    async getCallers(
+        nodeId: string,
+        options?: { maxDepth?: number; limit?: number; offset?: number; signal?: AbortSignal },
+    ): Promise<CallersResponse> {
+        const encodedId = nodeId.split('/').map(encodeURIComponent).join('/');
+        const params = new URLSearchParams();
+        if (options?.maxDepth !== undefined) params.set('max_depth', String(options.maxDepth));
+        if (options?.limit !== undefined) params.set('limit', String(options.limit));
+        if (options?.offset !== undefined) params.set('offset', String(options.offset));
+        const qs = params.toString();
+        return fetchJson<CallersResponse>(
+            `${API_BASE}/graph/callers/${encodedId}${qs ? `?${qs}` : ''}`,
+            { signal: options?.signal },
+        );
+    },
+
+    async getCallees(
+        nodeId: string,
+        options?: { maxDepth?: number; limit?: number; offset?: number; signal?: AbortSignal },
+    ): Promise<CalleesResponse> {
+        const encodedId = nodeId.split('/').map(encodeURIComponent).join('/');
+        const params = new URLSearchParams();
+        if (options?.maxDepth !== undefined) params.set('max_depth', String(options.maxDepth));
+        if (options?.limit !== undefined) params.set('limit', String(options.limit));
+        if (options?.offset !== undefined) params.set('offset', String(options.offset));
+        const qs = params.toString();
+        return fetchJson<CalleesResponse>(
+            `${API_BASE}/graph/callees/${encodedId}${qs ? `?${qs}` : ''}`,
+            { signal: options?.signal },
+        );
+    },
+
+    async getDependencyPath(
+        fromId: string,
+        toId: string,
+        options?: {
+            maxDepth?: number;
+            relationships?: readonly ImpactRelationshipType[];
+            signal?: AbortSignal;
+        },
+    ): Promise<DependencyPathResponse> {
+        const params = new URLSearchParams({ from: fromId, to: toId });
+        if (options?.maxDepth !== undefined) params.set('max_depth', String(options.maxDepth));
+        if (options?.relationships && options.relationships.length > 0) {
+            params.set('relationships', options.relationships.join(','));
+        }
+        return fetchJson<DependencyPathResponse>(
+            `${API_BASE}/graph/dependency-path?${params.toString()}`,
+            { signal: options?.signal },
+        );
+    },
+
+    async getAffectedTests(
+        nodeId: string,
+        options?: {
+            maxDepth?: number;
+            relationships?: readonly ImpactRelationshipType[];
+            limit?: number;
+            offset?: number;
+            signal?: AbortSignal;
+        },
+    ): Promise<AffectedTestsResponse> {
+        const encodedId = nodeId.split('/').map(encodeURIComponent).join('/');
+        const params = new URLSearchParams();
+        if (options?.maxDepth !== undefined) params.set('max_depth', String(options.maxDepth));
+        if (options?.relationships && options.relationships.length > 0) {
+            params.set('relationships', options.relationships.join(','));
+        }
+        if (options?.limit !== undefined) params.set('limit', String(options.limit));
+        if (options?.offset !== undefined) params.set('offset', String(options.offset));
+        const qs = params.toString();
+        return fetchJson<AffectedTestsResponse>(
+            `${API_BASE}/graph/affected-tests/${encodedId}${qs ? `?${qs}` : ''}`,
+            { signal: options?.signal },
+        );
+    },
+
+    /**
+     * Local excerpt for one indexed symbol. Not deduplicated: callers cancel
+     * the previous request themselves. `cache: 'no-store'` keeps the response
+     * out of the browser's HTTP cache.
+     */
+    async getSource(
+        nodeId: string,
+        options?: {
+            contextLines?: number;
+            expectedRevision?: number;
+            signal?: AbortSignal;
+        },
+    ): Promise<SourceExcerpt> {
+        const encodedId = nodeId.split('/').map(encodeURIComponent).join('/');
+        const params = new URLSearchParams();
+        params.set('context_lines', String(options?.contextLines ?? 3));
+        if (options?.expectedRevision !== undefined) {
+            params.set('expected_revision', String(options.expectedRevision));
+        }
+        return fetchNoStoreJson<SourceExcerpt>(
+            `${API_BASE}/graph/source/${encodedId}?${params.toString()}`,
+            'Source request failed',
+            { signal: options?.signal },
+        );
+    },
+
+    async getProjects(signal?: AbortSignal): Promise<ProjectsListResponse> {
+        return fetchNoStoreJson<ProjectsListResponse>(
+            `${API_BASE}/graph/projects`,
+            'Failed to load indexed projects',
+            { signal },
+        );
+    },
+
+    async getGitRefs(project: string, signal?: AbortSignal): Promise<GitRefsResponse> {
+        const params = new URLSearchParams({ project });
+        return fetchNoStoreJson<GitRefsResponse>(
+            `${API_BASE}/graph/git/refs?${params.toString()}`,
+            'Failed to load Git refs',
+            { signal },
+        );
+    },
+
+    async compareGit(
+        request: GitCompareRequest,
+        signal?: AbortSignal,
+    ): Promise<GitCompareResponse> {
+        return fetchNoStoreJson<GitCompareResponse>(
+            `${API_BASE}/graph/git/compare`,
+            'Git comparison failed',
+            {
+                method: 'POST',
+                body: JSON.stringify(request),
+                signal,
+            },
+        );
+    },
+
+    async getGitSource(
+        request: GitSourceRequest,
+        signal?: AbortSignal,
+    ): Promise<GitSourceExcerpt> {
+        return fetchNoStoreJson<GitSourceExcerpt>(
+            `${API_BASE}/graph/git/source`,
+            'Comparison source request failed',
+            {
+                method: 'POST',
+                body: JSON.stringify(request),
+                signal,
+            },
+        );
     },
 };
 

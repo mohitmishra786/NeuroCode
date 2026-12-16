@@ -131,23 +131,45 @@ Relationships between nodes are shown as directed edges:
 7. Results cached in IndexedDB
 
 ### File Change (Real-time Updates)
-1. File watcher detects change
-2. Debouncer accumulates changes (500ms)
-3. ProjectParser re-parses changed files
-4. Merkle tree identifies modified nodes
-5. Neo4j updated with delta changes
-6. WebSocket broadcasts update to clients
-7. Frontend clears cache and reloads affected nodes
+1. File watcher (resumed for every indexed project at startup, started on
+   new ingestion) detects a change
+2. Debouncer accumulates events (500ms default) with per-path deduplication
+3. The debounced batch flows through the same incremental pipeline as
+   `POST /graph/update` (persisted baseline, importer closure, one
+   transaction including the revision bump)
+4. Only after the commit succeeds, a `graph_updated` message is
+   broadcast over WebSocket with the revision and affected module IDs
+5. The frontend drops IndexedDB entries for the affected modules,
+   re-expands only those branches, and preserves selection, viewport,
+   zoom, search and breadcrumbs; no full graph reset occurs
+6. On reconnect, the server reports current project revisions; a client
+   that missed updates refreshes while preserving the same view state
 
 ---
 
 ## Backend Components
 
-### Parser Layer (4-Pass Architecture)
-- **Pass 0 (Packages)**: Discovers directories with `__init__.py`
-- **Pass 1 (Discovery)**: Maps files to module IDs
-- **Pass 2 (Local AST)**: Extracts definitions and references
-- **Pass 3 (Linker)**: Resolves cross-file relationships
+### Parser Layer (Canonical Pipeline)
+
+All ingestion paths (CLI, REST API, deep parser, incremental indexing,
+streaming parser) use **ProjectParser**, the single canonical pipeline:
+
+1. **File discovery** — sorted Python files under the project root, with
+   ignore rules and symlink safety
+2. **Package discovery** — directories containing `__init__.py`
+3. **Source parsing** — pure per-file Tree-sitter parsing into `ModuleInfo`
+   (no shared state, safe to parallelize)
+4. **Symbol registration** — project-wide symbol table + import registry
+   with canonical IDs (`relative/path.py::Class::method`)
+5. **Linking** — import resolution, call resolution (imports, `self`/`cls`,
+   closure scope), inheritance, CONTAINS/DEFINES edges
+6. **Graph validation** — no relationship may reference a dangling endpoint
+
+Resolution rules: bare names never match other modules' symbols; wildcard
+imports create no speculative symbol edges; unresolved calls and imports
+are tracked with locations instead of creating edges. `TreeSitterParser`
+and `RelationshipExtractor` remain as low-level utilities but are no longer
+used for graph ingestion.
 
 ### Node Hierarchy
 ```
@@ -156,11 +178,12 @@ Package
   │   ├── Module
   │   │   ├── Class
   │   │   │   ├── Method (Function)
+  │   │   │   ├── Nested Class
   │   │   │   └── Variable
-  │   │   ├── Function
+  │   │   ├── Function (may contain nested functions)
   │   │   └── Variable
   │   └── ...
-  └── Module
+  └── Module (an __init__.py is a child module of its package)
       └── ...
 ```
 
@@ -227,13 +250,26 @@ interface TreeState {
 ## CLI Options
 
 ```bash
-# Basic parsing
-python scripts/parse_deep.py /path/to/project
+# Canonical parsing (same engine and IDs as the REST API)
+python scripts/parse_codebase.py /path/to/project
+python scripts/parse_deep.py /path/to/project   # identical pipeline
 
 # With options
 python scripts/parse_codebase.py /path/to/project \
-    --clear              # Clear existing data
-    --max-depth 3        # Limit parse depth
-    --include-variables  # Include variables
+    --clear              # Clear existing data first
     --exclude-tests      # Skip test files
+    --project my-key     # Explicit project key for ID scoping
 ```
+
+Note: `--max-depth` and `--include-variables` were removed; the canonical
+pipeline always produces the complete graph so CLI and API results are
+identical.
+
+### Node identity
+
+IDs are project-scoped and stable across machines and checkouts:
+`project_key::relative/path.py::Class::method`. The project key is the
+normalized git origin remote, the root directory name, or an explicit
+`--project` / `project` value. A `Project` node in Neo4j records the key,
+root path, remote URL, index version and last-indexed timestamp, and
+CONTAINS the project's root packages.

@@ -14,18 +14,18 @@ import asyncio
 import statistics
 import sys
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Callable, TypeVar
+from typing import Any, TypeVar
 
 # Add backend to path
 sys.path.insert(0, str(Path(__file__).parent.parent / "backend"))
 
-from parser.tree_sitter_parser import TreeSitterParser
-from parser.relationship_extractor import RelationshipExtractor
-from merkle.hash_calculator import HashCalculator
 from graph_db.neo4j_client import Neo4jClient
+from merkle.hash_calculator import HashCalculator
+from parser.models import ModuleInfo, PackageInfo, Relationship
+from parser.project_parser import ProjectParser
 from utils.logger import configure_logging, get_logger
-
 
 configure_logging()
 logger = get_logger("benchmark")
@@ -33,60 +33,68 @@ logger = get_logger("benchmark")
 T = TypeVar("T")
 
 
-def benchmark(name: str, func: Callable[[], T], iterations: int = 5) -> tuple[T, dict]:
+def benchmark(name: str, func: Callable[[], T], iterations: int = 5) -> tuple[T, dict[str, Any]]:
     """
     Benchmark a function.
 
     Returns:
         Tuple of (result, stats)
     """
-    times = []
-    result = None
+    if iterations < 1:
+        raise ValueError("iterations must be >= 1")
+    times: list[float] = []
+    result: T | None = None
 
-    for i in range(iterations):
+    for _i in range(iterations):
         start = time.perf_counter()
         result = func()
         elapsed = time.perf_counter() - start
         times.append(elapsed * 1000)  # Convert to ms
 
-    stats = {
+    stats: dict[str, Any] = {
         "name": name,
         "iterations": iterations,
         "min_ms": min(times),
         "max_ms": max(times),
         "mean_ms": statistics.mean(times),
         "median_ms": statistics.median(times),
-        "stdev_ms": statistics.stdev(times) if len(times) > 1 else 0,
+        "stdev_ms": statistics.stdev(times) if len(times) > 1 else 0.0,
     }
 
+    assert result is not None
     return result, stats
 
 
-async def benchmark_async(name: str, func: Callable, iterations: int = 5) -> tuple:
+async def benchmark_async(
+    name: str, func: Callable[[], Awaitable[T]], iterations: int = 5
+) -> tuple[T, dict[str, Any]]:
     """Async version of benchmark."""
-    times = []
-    result = None
+    if iterations < 1:
+        raise ValueError("iterations must be >= 1")
+    times: list[float] = []
+    result: T | None = None
 
-    for i in range(iterations):
+    for _i in range(iterations):
         start = time.perf_counter()
         result = await func()
         elapsed = time.perf_counter() - start
         times.append(elapsed * 1000)
 
-    stats = {
+    stats: dict[str, Any] = {
         "name": name,
         "iterations": iterations,
         "min_ms": min(times),
         "max_ms": max(times),
         "mean_ms": statistics.mean(times),
         "median_ms": statistics.median(times),
-        "stdev_ms": statistics.stdev(times) if len(times) > 1 else 0,
+        "stdev_ms": statistics.stdev(times) if len(times) > 1 else 0.0,
     }
 
+    assert result is not None
     return result, stats
 
 
-def print_stats(stats: dict) -> None:
+def print_stats(stats: dict[str, Any]) -> None:
     """Print benchmark statistics."""
     print(f"\n  {stats['name']}:")
     print(f"    Mean:   {stats['mean_ms']:.2f}ms")
@@ -99,7 +107,7 @@ def print_stats(stats: dict) -> None:
 
 async def run_benchmarks(codebase_path: Path) -> None:
     """Run all benchmarks."""
-    print(f"\n=== NeuroCode Benchmarks ===")
+    print("\n=== NeuroCode Benchmarks ===")
     print(f"Codebase: {codebase_path}")
 
     # Find Python files
@@ -111,32 +119,51 @@ async def run_benchmarks(codebase_path: Path) -> None:
         print("No Python files found!")
         return
 
-    parser = TreeSitterParser()
+    project_parser = ProjectParser(codebase_path)
     hasher = HashCalculator()
-    extractor = RelationshipExtractor()
 
-    # Benchmark: Single file parsing
+    # Benchmark: Single file parsing (canonical pipeline)
     sample_file = python_files[0]
     _, stats = benchmark(
         f"Parse single file ({sample_file.name})",
-        lambda: parser.parse_file(sample_file),
+        lambda: project_parser.parse_source(sample_file),
     )
     print_stats(stats)
 
-    # Benchmark: Parse all files
-    def parse_all():
-        modules = []
-        for f in python_files[:100]:  # Limit for benchmark
+    # Benchmark: Sampled file parse (explicitly capped at 100 files)
+    sample_limit = min(100, len(python_files))
+    sample_errors: list[tuple[str, str]] = []
+
+    def parse_sample() -> list[ModuleInfo]:
+        modules: list[ModuleInfo] = []
+        sample_errors.clear()
+        project_parser.errors.clear()
+        for f in python_files[:sample_limit]:
             try:
-                modules.append(parser.parse_file(f))
-            except Exception:
-                pass
+                mod = project_parser.parse_source(f)
+                if project_parser.errors:
+                    continue
+                modules.append(mod)
+            except Exception as exc:
+                sample_errors.append((str(f), str(exc)))
+                logger.error("sample_parse_failed", file=str(f), error=str(exc))
+        for err in project_parser.errors:
+            sample_errors.append((str(err), str(err)))
         return modules
 
-    modules, stats = benchmark("Parse 100 files", parse_all, iterations=3)
+    modules, stats = benchmark(
+        f"Sample parse ({sample_limit} of {len(python_files)} files)",
+        parse_sample,
+        iterations=3,
+    )
     print_stats(stats)
-    files_per_sec = len(modules) / (stats["mean_ms"] / 1000)
-    print(f"    Files/sec: {files_per_sec:.1f}")
+    if sample_errors:
+        print(f"    STATUS: INCOMPLETE ({len(sample_errors)} failed file(s))")
+        for path_str, err_msg in sample_errors[:5]:
+            print(f"      - {path_str}: {err_msg}")
+    else:
+        files_per_sec = len(modules) / (stats["mean_ms"] / 1000)
+        print(f"    Files/sec (sampled {sample_limit}/{len(python_files)}): {files_per_sec:.1f}")
 
     # Benchmark: Hash calculation
     if modules:
@@ -155,15 +182,19 @@ async def run_benchmarks(codebase_path: Path) -> None:
         )
         print_stats(stats)
 
-    # Benchmark: Relationship extraction
+    # Benchmark: Relationship extraction (canonical ProjectParser pipeline)
     if len(modules) >= 2:
+        def extract_canonical() -> tuple[list[PackageInfo], list[ModuleInfo], list[Relationship]]:
+            project_parser = ProjectParser(codebase_path)
+            return project_parser.ingest(modules)
+
         _, stats = benchmark(
-            "Extract relationships",
-            lambda: extractor.extract_relationships(modules),
+            "Extract relationships (canonical)",
+            extract_canonical,
             iterations=3,
         )
         print_stats(stats)
-        rels = extractor.extract_relationships(modules)
+        _, _, rels = extract_canonical()
         print(f"    Relationships: {len(rels)}")
 
     # Benchmark: Neo4j operations (if available)
@@ -180,7 +211,7 @@ async def run_benchmarks(codebase_path: Path) -> None:
         print_stats(stats)
 
         # Search query
-        async def search():
+        async def search() -> list[dict[str, Any]]:
             return await client.search_nodes("test", limit=50)
 
         _, stats = await benchmark_async("Search nodes", search)
@@ -192,6 +223,10 @@ async def run_benchmarks(codebase_path: Path) -> None:
         print(f"    Skipped (not connected): {e}")
 
     print("\n=== Benchmark Complete ===\n")
+    if sample_errors:
+        raise RuntimeError(
+            f"Sample benchmark incomplete: {len(sample_errors)} file(s) failed to parse"
+        )
 
 
 def main() -> None:
@@ -217,6 +252,9 @@ def main() -> None:
         asyncio.run(run_benchmarks(args.path))
     except KeyboardInterrupt:
         print("\nCancelled by user")
+        sys.exit(1)
+    except Exception as exc:
+        print(f"\nBenchmark failed: {exc}", file=sys.stderr)
         sys.exit(1)
 
 

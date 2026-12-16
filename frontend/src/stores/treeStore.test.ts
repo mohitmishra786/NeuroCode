@@ -36,6 +36,8 @@ vi.mock('@/services/cache', () => ({
         getChildren: vi.fn().mockResolvedValue(null),
         setChildren: vi.fn().mockResolvedValue(undefined),
         setNodes: vi.fn().mockResolvedValue(undefined),
+        deleteChildren: vi.fn().mockResolvedValue(undefined),
+        deleteNode: vi.fn().mockResolvedValue(undefined),
         clear: vi.fn().mockResolvedValue(undefined),
     },
 }));
@@ -687,6 +689,30 @@ describe('useTreeStore', () => {
             const { isExpanding, error } = useTreeStore.getState();
             expect(isExpanding.has('pkg1')).toBe(false);
             expect(error).toContain('Network error');
+        });
+    });
+
+    describe('focusNode ancestor expansion', () => {
+        it('expands uncached ancestors top-down including self-inclusive ancestor lists', async () => {
+            useTreeStore.getState().reset();
+            await useTreeStore.getState().loadRootNodes();
+
+            const { api } = await import('@/services/api');
+            vi.mocked(api.getNodeAncestors).mockResolvedValueOnce([
+                { id: 'proj', name: 'proj', type: 'unknown', childCount: 1, isExpanded: false },
+                { id: 'pkg1', name: 'pkg1', type: 'package', childCount: 1, isExpanded: false },
+                { id: 'cls1', name: 'cls1', type: 'class', childCount: 0, isExpanded: false },
+            ]);
+            vi.mocked(api.expandNode).mockResolvedValueOnce({
+                children: [
+                    { id: 'cls1', name: 'cls1', type: 'class', childCount: 0, isExpanded: false },
+                ],
+                outgoing: [],
+            });
+
+            await useTreeStore.getState().focusNode('cls1');
+            expect(useTreeStore.getState().selectedNodeId).toBe('cls1');
+            expect(useTreeStore.getState().expandedIds.has('pkg1')).toBe(true);
         });
     });
 });

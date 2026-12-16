@@ -2,7 +2,9 @@
 """
 NeuroCode Codebase Parser Script.
 
-Parses a Python codebase and populates the Neo4j graph.
+Parses a Python codebase and populates the Neo4j graph using the canonical
+ProjectParser pipeline (identical engine and IDs as the REST API and the
+deep parser).
 Requires Python 3.11+.
 
 Usage:
@@ -18,11 +20,8 @@ from pathlib import Path
 # Add backend to path
 sys.path.insert(0, str(Path(__file__).parent.parent / "backend"))
 
-from parser.tree_sitter_parser import TreeSitterParser
-from parser.relationship_extractor import RelationshipExtractor
-from merkle.hash_calculator import HashCalculator
+from parser.project_parser import ProjectParser
 from graph_db.neo4j_client import Neo4jClient
-from utils.config import get_settings
 from utils.logger import configure_logging, get_logger
 
 
@@ -33,9 +32,8 @@ logger = get_logger("parse_codebase")
 async def parse_codebase(
     root_path: Path,
     clear_existing: bool = False,
-    max_depth: int | None = None,
-    include_variables: bool = True,
     exclude_tests: bool = False,
+    project_key: str | None = None,
 ) -> dict:
     """
     Parse a Python codebase and store in Neo4j.
@@ -43,97 +41,50 @@ async def parse_codebase(
     Args:
         root_path: Path to the Python project
         clear_existing: Whether to clear existing graph data
+        exclude_tests: Skip files/directories that look like tests
+        project_key: Optional explicit project key for ID scoping
 
     Returns:
         Dictionary with parsing statistics
     """
-    settings = get_settings()
     start_time = time.perf_counter()
 
-    # Find all Python files
-    logger.info("scanning_for_python_files", path=str(root_path))
+    logger.info("starting_canonical_parse", path=str(root_path))
 
-    python_files = list(root_path.rglob("*.py"))
+    parser = ProjectParser(root_path, project_key=project_key)
 
-    # Filter ignored patterns
-    ignore_patterns = list(settings.parser.ignore_patterns)
-    
-    # Add test exclusion if requested
+    files: list[Path] | None = None
     if exclude_tests:
-        ignore_patterns.extend(["test_", "tests/", "_test.py", "conftest.py"])
+        test_markers = ("test_", "_test.py", "conftest.py", "tests")
+        discovered = await asyncio.to_thread(parser.discover_files)
+        files = [
+            f for f in discovered
+            if not any(marker in f.name or "tests" in f.parts for marker in test_markers)
+        ]
+        logger.info("test_files_excluded", kept=len(files), total=len(discovered))
 
-    def should_ignore(path: Path) -> bool:
-        path_str = str(path)
-        for pattern in ignore_patterns:
-            if pattern in path_str:
-                return True
-        return False
-
-    python_files = [f for f in python_files if not should_ignore(f)]
-
-    logger.info("found_python_files", count=len(python_files))
-
-    if not python_files:
-        return {"error": "No Python files found"}
-
-    # Parse all files
-    parser = TreeSitterParser()
-    hasher = HashCalculator()
-    extractor = RelationshipExtractor()
-
-    modules = []
-    errors = []
-
-    for i, file_path in enumerate(python_files):
-        try:
-            module = parser.parse_file(file_path)
-            hasher.hash_tree(module)
-            modules.append(module)
-
-            if (i + 1) % 100 == 0:
-                logger.info("parsing_progress", completed=i + 1, total=len(python_files))
-
-        except Exception as e:
-            errors.append(f"{file_path}: {e}")
-            logger.warning("parse_error", path=str(file_path), error=str(e))
+    packages, modules, relationships = await asyncio.to_thread(
+        parser.parse_project, files=files
+    )
 
     parse_time = time.perf_counter() - start_time
     logger.info(
         "parsing_completed",
+        packages=len(packages),
         modules=len(modules),
-        errors=len(errors),
+        relationships=len(relationships),
+        errors=len(parser.errors),
         time_seconds=round(parse_time, 2),
     )
 
-    # Apply depth and variable filters to modules
-    if max_depth is not None or not include_variables:
-        for module in modules:
-            # Filter variables if not included
-            if not include_variables:
-                module.variables = []
-                for cls in module.classes:
-                    cls.class_variables = []
-                    cls.instance_variables = []
-            
-            # Apply depth filter
-            # Depth 1 = modules only
-            # Depth 2 = modules + classes
-            # Depth 3 = modules + classes + methods/functions
-            # Depth 4+ = everything
-            if max_depth is not None:
-                if max_depth < 2:
-                    module.classes = []
-                    module.functions = []
-                elif max_depth < 3:
-                    module.functions = []
-                    for cls in module.classes:
-                        cls.methods = []
-    
-    # Extract relationships
-    logger.info("extracting_relationships")
-    relationships = extractor.extract_relationships(modules)
+    if not modules and not packages:
+        return {"error": "No Python files found"}
 
-    # Connect to Neo4j and store
+    if not modules:
+        return {"error": "No modules parsed", "errors": parser.errors}
+
+    # Store in Neo4j: reconciled full ingestion, one transaction (the same
+    # path as the REST API).
     logger.info("connecting_to_neo4j")
     client = Neo4jClient()
 
@@ -146,28 +97,33 @@ async def parse_codebase(
 
         await client.initialize_schema()
 
-        # Store nodes
-        logger.info("storing_nodes")
-        nodes_created = await client.bulk_create_nodes(modules)
+        from graph_db.ingest import store_project_index
 
-        # Store relationships
-        logger.info("storing_relationships")
-        rels_created = await client.bulk_create_relationships(relationships)
+        stats = await store_project_index(
+            client, parser.project, packages, modules, relationships,
+            root_dir=parser.root,
+            parse_errors=parser.errors or None,
+        )
 
         total_time = time.perf_counter() - start_time
 
-        stats = {
+        result = {
             "status": "completed",
+            "packages_created": len(packages),
             "modules_parsed": len(modules),
-            "nodes_created": nodes_created,
-            "relationships_created": rels_created,
-            "errors": errors,
+            "nodes_created": stats.nodes_created,
+            "relationships_created": stats.relationships_created,
+            "modules_deleted": stats.modules_deleted,
+            "symbols_deleted": stats.symbols_deleted,
+            "revision": stats.revision,
+            "symbols_resolved": len(parser.symbols),
+            "errors": parser.errors,
             "parse_time_seconds": round(parse_time, 2),
             "total_time_seconds": round(total_time, 2),
         }
 
-        logger.info("parsing_complete", **stats)
-        return stats
+        logger.info("parsing_complete", **result)
+        return result
 
     finally:
         await client.close()
@@ -189,22 +145,16 @@ def main() -> None:
         help="Clear existing graph data before parsing",
     )
     parser.add_argument(
-        "--max-depth",
-        type=int,
-        default=None,
-        help="Maximum depth to parse (e.g., 2 = modules and classes, 3 = include methods)",
-    )
-    parser.add_argument(
-        "--include-variables",
-        action="store_true",
-        default=False,
-        help="Include module and class variables in the graph (can increase noise)",
-    )
-    parser.add_argument(
         "--exclude-tests",
         action="store_true",
         default=False,
         help="Exclude test directories from parsing",
+    )
+    parser.add_argument(
+        "--project",
+        type=str,
+        default=None,
+        help="Explicit project key for ID scoping (defaults to the git origin remote, or the directory name)",
     )
 
     args = parser.parse_args()
@@ -219,21 +169,26 @@ def main() -> None:
 
     try:
         result = asyncio.run(parse_codebase(
-            args.path, 
+            args.path,
             clear_existing=args.clear,
-            max_depth=args.max_depth,
-            include_variables=args.include_variables,
             exclude_tests=args.exclude_tests,
+            project_key=args.project,
         ))
 
         if "error" in result:
             print(f"Error: {result['error']}")
+            if result.get("errors"):
+                for err in result["errors"][:5]:
+                    print(f"  - {err}")
             sys.exit(1)
 
         print("\nParsing Complete!")
+        print(f"  Packages created: {result['packages_created']}")
         print(f"  Modules parsed: {result['modules_parsed']}")
         print(f"  Nodes created: {result['nodes_created']}")
         print(f"  Relationships: {result['relationships_created']}")
+        print(f"  Symbols resolved: {result['symbols_resolved']}")
+        print(f"  Parse time: {result['parse_time_seconds']}s")
         print(f"  Total time: {result['total_time_seconds']}s")
 
         if result["errors"]:

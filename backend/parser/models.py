@@ -15,6 +15,7 @@ from typing import Any
 class NodeType(StrEnum):
     """Types of nodes in the code graph."""
 
+    PROJECT = "project"
     PACKAGE = "package"
     MODULE = "module"
     CLASS = "class"
@@ -182,6 +183,10 @@ class VariableInfo:
     scope: str = "module"  # module, class, function
     is_constant: bool = False
     location: SourceLocation | None = None
+    module_id: str = ""
+    relative_path: str = ""
+    # Stored span. None means ``location`` (decorators are not a separate span).
+    span: SourceLocation | None = None
 
     @property
     def as_dict(self) -> dict[str, Any]:
@@ -227,11 +232,18 @@ class FunctionInfo:
     is_property: bool = False
     complexity: int = 1  # Cyclomatic complexity
     location: SourceLocation | None = None
+    module_id: str = ""
+    relative_path: str = ""
+    # Decorated definitions store the outer span here. ``location`` stays on `def`.
+    span: SourceLocation | None = None
+    hash: str = ""  # Merkle symbol hash (persisted on the graph node)
     variables: list[VariableInfo] = field(default_factory=list)
     # Raw call names as they appear in source (pre-resolution)
     calls: list[str] = field(default_factory=list)
     # Detailed references with resolution info
     references: list[SymbolReference] = field(default_factory=list)
+    # Functions defined inside this function's body
+    nested_functions: list["FunctionInfo"] = field(default_factory=list)
     body_hash: str = ""  # Hash of function body for change detection
 
     @property
@@ -280,6 +292,11 @@ class ClassInfo:
     instance_variables: list[VariableInfo] = field(default_factory=list)
     nested_classes: list["ClassInfo"] = field(default_factory=list)
     location: SourceLocation | None = None
+    module_id: str = ""
+    relative_path: str = ""
+    # Decorated classes store the outer span here. ``location`` stays on `class`.
+    span: SourceLocation | None = None
+    hash: str = ""  # Merkle symbol hash (persisted on the graph node)
     # Resolved base class IDs (set during linking)
     resolved_bases: list[str] = field(default_factory=list)
 
@@ -303,6 +320,30 @@ class ClassInfo:
             "start_byte": self.location.start_byte if self.location else None,
             "end_byte": self.location.end_byte if self.location else None,
         }
+
+@dataclass(slots=True)
+class ProjectInfo:
+    """Indexed project (repository) identity for graph scoping."""
+
+    id: str  # Stable project key used to prefix all node IDs
+    name: str  # Display name (directory or repository name)
+    root_path: Path = field(default_factory=Path)
+    remote_url: str | None = None  # Git remote, when detected
+    index_version: int = 0  # Parser/index schema version
+    last_indexed: str = ""  # ISO timestamp of last successful indexing
+
+    @property
+    def as_dict(self) -> dict[str, Any]:
+        """Convert to dictionary for serialization."""
+        return {
+            "id": self.id,
+            "name": self.name,
+            "root_path": str(self.root_path),
+            "remote_url": self.remote_url,
+            "index_version": self.index_version,
+            "last_indexed": self.last_indexed,
+        }
+
 
 @dataclass(slots=True)
 class PackageInfo:
@@ -344,6 +385,14 @@ class ModuleInfo:
     variables: list[VariableInfo] = field(default_factory=list)
     lines_of_code: int = 0
     hash: str = ""  # Merkle tree hash
+    content_hash: str = ""  # SHA-256 of the raw file bytes (persistent baseline)
+    relative_path: str = ""  # Project-relative POSIX path
+    location: SourceLocation | None = None  # Whole-file span; packages have none
+    # Dotted import targets declared by this module (both resolved and
+    # unresolved), persisted for reverse importer discovery: when a new
+    # module or symbol becomes available, its importers are found even
+    # though no IMPORTS relationship existed yet.
+    declared_imports: list[str] = field(default_factory=list)
 
     @property
     def qualified_name(self) -> str:
