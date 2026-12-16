@@ -25,6 +25,7 @@ Covers the Phase 1 requirements:
 """
 
 import json
+import shutil
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -41,7 +42,7 @@ from parser.models import (
 )
 from parser.project_parser import ProjectParser
 
-FIXTURE_ROOT = Path(__file__).parent / "fixtures" / "canonical_pkg"
+FIXTURE_TEMPLATE = Path(__file__).parent / "fixtures" / "canonical_pkg"
 # Explicit project key keeps expected IDs deterministic in the fixture data.
 PROJECT_KEY = "canonical"
 EXPECTED_PATH = Path(__file__).parent / "fixtures" / "canonical_expected_graph.json"
@@ -75,8 +76,18 @@ def expected() -> dict[str, Any]:
 
 
 @pytest.fixture(scope="module")
-def parsed(expected: dict[str, Any]) -> ParsedTuple:
-    parser = ProjectParser(FIXTURE_ROOT, project_key=PROJECT_KEY)
+def fixture_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Materialize the intentionally invalid Python file only in the test project."""
+    root = tmp_path_factory.mktemp("canonical") / FIXTURE_TEMPLATE.name
+    shutil.copytree(FIXTURE_TEMPLATE, root, ignore=shutil.ignore_patterns("__pycache__"))
+    broken = root / "canonical_pkg/app/broken.py.txt"
+    broken.rename(broken.with_suffix(""))
+    return root
+
+
+@pytest.fixture(scope="module")
+def parsed(fixture_root: Path) -> ParsedTuple:
+    parser = ProjectParser(fixture_root, project_key=PROJECT_KEY)
     result = parser.parse_project()
     return parser, result
 
@@ -316,16 +327,21 @@ class TestUnresolved:
 # ---------------------------------------------------------------------------
 
 class TestRobustness:
-    def test_syntax_error_file_is_indexed_without_crash(self, parsed: ParsedTuple) -> None:
+    def test_syntax_error_file_is_indexed_without_crash(
+        self, parsed: ParsedTuple, fixture_root: Path
+    ) -> None:
+        source = fixture_root / "canonical_pkg/app/broken.py"
+        with pytest.raises(SyntaxError):
+            compile(source.read_bytes(), str(source), "exec")
         _, (_, modules, _) = parsed
         broken = [m for m in modules if m.id == "canonical::canonical_pkg/app/broken.py"]
         assert len(broken) == 1
         assert broken[0].functions == [] and broken[0].classes == []
 
-    def test_deterministic_output(self, expected: dict[str, Any]) -> None:
-        parser1 = ProjectParser(FIXTURE_ROOT, project_key=PROJECT_KEY)
+    def test_deterministic_output(self, fixture_root: Path) -> None:
+        parser1 = ProjectParser(fixture_root, project_key=PROJECT_KEY)
         result1 = parser1.parse_project()
-        parser2 = ProjectParser(FIXTURE_ROOT, project_key=PROJECT_KEY)
+        parser2 = ProjectParser(fixture_root, project_key=PROJECT_KEY)
         result2 = parser2.parse_project()
         edges1 = sorted(_edge_set(result1[2]))
         edges2 = sorted(_edge_set(result2[2]))
@@ -380,11 +396,13 @@ class TestRobustness:
 # ---------------------------------------------------------------------------
 
 class TestStreamingEquivalence:
-    def test_streaming_preserves_cross_chunk_references(self, expected: dict[str, Any]) -> None:
+    def test_streaming_preserves_cross_chunk_references(
+        self, fixture_root: Path, expected: dict[str, Any]
+    ) -> None:
         """Chunked streaming must resolve references across chunk boundaries."""
         from parser.streaming_parser import StreamingProjectParser
 
-        streamer = StreamingProjectParser(FIXTURE_ROOT, chunk_size=3, project_key=PROJECT_KEY)
+        streamer = StreamingProjectParser(fixture_root, chunk_size=3, project_key=PROJECT_KEY)
         for _ in streamer.parse_project_streaming():
             pass
         _pkgs, modules, relationships, errors = streamer.get_final_results()
@@ -393,26 +411,28 @@ class TestStreamingEquivalence:
         assert {m.id for m in modules} == {m["id"] for m in expected["modules"]}
         assert _edge_set(relationships) == _expected_edges(expected)
 
-    async def test_parallel_streaming_matches_single_pass(self, expected: dict[str, Any]) -> None:
+    async def test_parallel_streaming_matches_single_pass(
+        self, fixture_root: Path, expected: dict[str, Any]
+    ) -> None:
         """Parallel chunked parsing equals the single-shot canonical parse."""
         from parser.streaming_parser import StreamingProjectParser
 
-        streamer = StreamingProjectParser(FIXTURE_ROOT, chunk_size=4, project_key=PROJECT_KEY)
+        streamer = StreamingProjectParser(fixture_root, chunk_size=4, project_key=PROJECT_KEY)
         _pkgs, modules, relationships, errors = await streamer.parse_project_parallel()
 
         assert errors == []
         assert {m.id for m in modules} == {m["id"] for m in expected["modules"]}
         assert _edge_set(relationships) == _expected_edges(expected)
 
-    def test_ingest_matches_full_parse(self) -> None:
+    def test_ingest_matches_full_parse(self, fixture_root: Path) -> None:
         """Linking pre-parsed modules equals parsing from scratch."""
-        parser1 = ProjectParser(FIXTURE_ROOT, project_key=PROJECT_KEY)
+        parser1 = ProjectParser(fixture_root, project_key=PROJECT_KEY)
         result1 = parser1.parse_project()
         edges1 = _edge_set(result1[2])
 
         # Re-parse each file separately, then ingest the modules into a
         # fresh parser (the incremental indexing path).
-        parser2 = ProjectParser(FIXTURE_ROOT, project_key=PROJECT_KEY)
+        parser2 = ProjectParser(fixture_root, project_key=PROJECT_KEY)
         files = sorted(parser2.discover_files())
         modules = [parser2.parse_source(f) for f in files]
         _pkgs, _mods, relationships = parser2.ingest(modules)
