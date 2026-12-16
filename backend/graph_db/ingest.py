@@ -84,7 +84,25 @@ class IngestStats:
     edges_deleted: int = 0
     revision: int = 0
     changed: bool = False
+    relocated: bool = False
+    previous_root: str | None = None
     notes: list[str] = field(default_factory=list)
+
+
+def _normalize_root(path_val: str | Path) -> str:
+    try:
+        return str(Path(path_val).expanduser().resolve())
+    except OSError:
+        return str(path_val)
+
+
+def _invalidate_git_cache(project_id: str) -> None:
+    try:
+        from graph_db.git_service import get_git_comparison_service
+
+        get_git_comparison_service().invalidate_project(project_id)
+    except Exception:
+        pass
 
 
 def is_package_dir(directory: Path) -> bool:
@@ -260,17 +278,79 @@ async def store_project_index(
     if not changed:
         changed = old_module_ids != new_module_ids or old_package_ids != new_package_ids
 
-    # Unchanged reindex fast-path: skip full graph merges unless ranges are missing
-    # or edges are incomplete (preserves legacy backfill and repair behavior).
+    stored_root = str(project_state.get("root_path") or "") if project_state else ""
+    relocated = bool(
+        is_published
+        and old_revision > 0
+        and stored_root
+        and _normalize_root(stored_root) != _normalize_root(project.root_path)
+    )
+    metadata_changed = bool(
+        is_published
+        and old_revision > 0
+        and project_state is not None
+        and (
+            relocated
+            or not stored_root
+            or stored_root != str(project.root_path)
+            or (project_state.get("name") or "") != project.name
+            or project_state.get("remote_url") != project.remote_url
+            or project_state.get("index_version") != project.index_version
+        )
+    )
+    path_drift = bool(
+        is_published
+        and old_revision > 0
+        and any(
+            (old_baselines.get(module.id) or {}).get("path") != str(module.path)
+            for module in modules
+        )
+    )
+    stats.relocated = relocated
+    stats.previous_root = stored_root or None
+
+    # Unchanged same-root reindex fast-path: skip full graph merges unless ranges
+    # are missing, edges are incomplete, or project root/metadata drifted.
     if (
         is_published
         and old_revision > 0
         and not changed
         and not missing_edges
+        and not relocated
+        and not metadata_changed
+        and not path_drift
         and not await client.has_missing_source_ranges(project.id)
     ):
         stats.revision = old_revision
         stats.changed = False
+        return stats
+
+    if (
+        is_published
+        and old_revision > 0
+        and not changed
+        and not missing_edges
+        and (relocated or metadata_changed or path_drift)
+        and not await client.has_missing_source_ranges(project.id)
+    ):
+        async with client.graph_update():
+            await client.create_project(project, initial_revision=old_revision, published=True)
+            if (relocated or path_drift) and callable(
+                getattr(client, "bulk_update_package_paths", None)
+            ):
+                await client.bulk_update_package_paths(packages)
+            if (relocated or path_drift) and callable(
+                getattr(client, "bulk_update_module_paths", None)
+            ):
+                await client.bulk_update_module_paths(modules)
+            if relocated:
+                stats.revision = await client.bump_revision(project.id)
+                stats.changed = True
+            else:
+                stats.revision = old_revision
+                stats.changed = False
+        if relocated:
+            _invalidate_git_cache(project.id)
         return stats
 
     root_package_ids = [p.id for p in packages if not p.parent_id]
@@ -360,7 +440,7 @@ async def store_project_index(
             relationships
         )
 
-        if changed:
+        if changed or relocated:
             if old_revision == 0:
                 if project_state is not None and callable(
                     getattr(client, "set_project_revision", None)
@@ -375,5 +455,7 @@ async def store_project_index(
                 project.id
             )
 
-    stats.changed = changed
+    stats.changed = changed or relocated
+    if relocated:
+        _invalidate_git_cache(project.id)
     return stats

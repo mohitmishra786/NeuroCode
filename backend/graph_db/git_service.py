@@ -199,6 +199,7 @@ class _StoredComparison:
     target_locs: dict[str, SnapshotSymbolLocation]
     bound_ids_base: frozenset[str]
     bound_ids_target: frozenset[str]
+    indexed_root: Path | None = None
     estimated_bytes: int = 0
 
 
@@ -315,6 +316,13 @@ class GitComparisonService:
 
     def clear(self) -> None:
         self._entries.clear()
+
+    def invalidate_project(self, project: str) -> int:
+        """Evict cached comparisons bound to ``project`` (e.g., after relocation)."""
+        keys = [cid for cid, entry in self._entries.items() if entry.project == project]
+        for cid in keys:
+            self._entries.pop(cid, None)
+        return len(keys)
         self._cached_bytes = 0
 
     def _evict_expired(self, now: float | None = None) -> None:
@@ -453,6 +461,7 @@ class GitComparisonService:
             target_locs=pruned_target_locs,
             bound_ids_base=base_bound,
             bound_ids_target=target_bound,
+            indexed_root=record["root_path"],
             estimated_bytes=est_bytes,
         )
         self._store(entry)
@@ -637,6 +646,14 @@ class GitComparisonService:
         if request.side == "target" and entry.mode == "working_tree":
             await self._verify_working_tree_still_matches(client, entry)
             record = await resolve_project_record(client, entry.project)
+            if entry.indexed_root is not None and record["root_path"] != entry.indexed_root:
+                self._entries.pop(entry.comparison_id, None)
+                raise GitCompareError(
+                    409,
+                    "comparison_expired",
+                    "Project checkout relocated since this comparison ran; refresh the comparison",
+                    retryable=True,
+                )
             try:
                 data = await _read_indexed_file(
                     str(record["root_path"]), sym_loc.relative_path, request.node_id

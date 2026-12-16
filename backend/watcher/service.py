@@ -92,6 +92,49 @@ class WatchService(LoggerMixin):
         self._watchers[key] = watcher
         self.log.info("watcher_started", root=key)
 
+    async def sync_project_watcher(
+        self,
+        new_root: Path,
+        client: Neo4jClient,
+        *,
+        old_root: str | Path | None = None,
+        project_key: str | None = None,
+    ) -> None:
+        """Ensure watcher tracks ``new_root`` and retire ``old_root`` if orphaned."""
+        if project_key:
+            self._clear_retry_state(project_key)
+        await self.ensure_watching(new_root)
+        if not old_root:
+            return
+        try:
+            old_key = str(Path(old_root).expanduser().resolve())
+            new_key = str(new_root.resolve())
+        except OSError:
+            return
+        if old_key == new_key:
+            return
+        watcher = self._watchers.get(old_key)
+        if watcher is None:
+            return
+        try:
+            projects = await client.list_projects()
+        except Exception as e:
+            self.log.warning("watcher_sync_list_failed", error=str(e))
+            return
+        still_used = any(
+            str(Path(str(p.get("root_path", ""))).expanduser().resolve()) == old_key
+            for p in projects
+            if p.get("root_path")
+        )
+        if still_used:
+            return
+        self._watchers.pop(old_key, None)
+        try:
+            watcher.stop()
+        except Exception as e:
+            self.log.warning("watcher_stop_failed", root=old_key, error=str(e))
+        self.log.info("watcher_retired_relocated_root", old_root=old_key, new_root=new_key)
+
     async def start_all_indexed(self, client: Neo4jClient) -> None:
         """Resume watchers for every project recorded in the database.
 

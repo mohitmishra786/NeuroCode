@@ -1013,7 +1013,12 @@ async def parse_codebase(
             # watcher is disabled via settings).
             from watcher.service import get_watch_service
 
-            await get_watch_service().ensure_watching(project_parser.root)
+            await get_watch_service().sync_project_watcher(
+                project_parser.root,
+                client,
+                old_root=stats.previous_root if stats.relocated else None,
+                project_key=project_parser.project_key,
+            )
 
     except IncompleteIngestionError as e:
         logger.warning(

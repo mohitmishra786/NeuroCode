@@ -784,6 +784,35 @@ class Neo4jClient(LoggerMixin):
         )
         return int(results[0]["revision"]) if results else revision
 
+    async def bulk_update_module_paths(self, modules: list[ModuleInfo]) -> int:
+        """Refresh absolute ``Module.path`` properties after checkout relocation."""
+        if not modules:
+            return 0
+        rows = [{"id": str(m.id), "path": str(m.path)} for m in modules]
+        query = """
+        UNWIND $rows AS row
+        MATCH (m:Module {id: row.id})
+        SET m.path = row.path,
+            m.last_modified = datetime()
+        """
+        for i in range(0, len(rows), _BULK_BATCH_SIZE):
+            await self.execute_query(query, {"rows": rows[i : i + _BULK_BATCH_SIZE]})
+        return len(rows)
+
+    async def bulk_update_package_paths(self, packages: list[PackageInfo]) -> int:
+        """Refresh absolute ``Package.path`` properties after checkout relocation."""
+        if not packages:
+            return 0
+        rows = [{"id": str(p.id), "path": str(p.path)} for p in packages]
+        query = """
+        UNWIND $rows AS row
+        MATCH (p:Package {id: row.id})
+        SET p.path = row.path
+        """
+        for i in range(0, len(rows), _BULK_BATCH_SIZE):
+            await self.execute_query(query, {"rows": rows[i : i + _BULK_BATCH_SIZE]})
+        return len(rows)
+
     async def has_missing_source_ranges(self, project_key: str) -> bool:
         """Check whether any stored node in a project lacks source byte ranges."""
         prefix = f"{project_key}::"
