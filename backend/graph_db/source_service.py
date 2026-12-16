@@ -342,6 +342,7 @@ async def _project_for(client: Neo4jClient, node_id: str) -> dict[str, Any] | No
         """
         MATCH (proj:Project)
         WHERE $node_id STARTS WITH proj.id + '::'
+          AND coalesce(proj.published, true) = true
         RETURN proj.id AS id,
                proj.root_path AS root_path,
                coalesce(proj.revision, 0) AS revision

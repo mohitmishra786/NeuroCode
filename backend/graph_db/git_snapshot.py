@@ -295,6 +295,7 @@ async def resolve_project_record(client: Neo4jClient, project_key: str) -> dict[
     rows = await client.execute_query(
         """
         MATCH (proj:Project {id: $project_key})
+        WHERE coalesce(proj.published, true) = true
         RETURN proj.id AS id,
                proj.root_path AS root_path,
                coalesce(proj.revision, 0) AS revision

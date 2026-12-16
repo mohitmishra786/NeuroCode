@@ -23,6 +23,7 @@ Requires Python 3.11+.
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from graph_db.neo4j_client import Neo4jClient
 from merkle.hash_calculator import HashCalculator
@@ -203,14 +204,23 @@ async def store_project_index(
         hasher.hash_tree(module)
 
     # --- current stored state ------------------------------------------
+    staging_loader = getattr(client, "get_project_staging_state", None)
+    project_state = (
+        await staging_loader(project.id) if callable(staging_loader) else None
+    )
     old_baselines = {
         entry["id"]: entry for entry in await client.get_module_baselines(project.id)
     }
     old_module_ids = set(old_baselines.keys())
     old_package_ids = set(await client.list_package_ids(project.id))
     old_edges = set(await client.list_project_edges(project.id))
-    old_revision_raw = await client.get_project_revision(project.id)
-    old_revision = old_revision_raw if isinstance(old_revision_raw, int) else 0
+    if project_state is not None:
+        is_published = bool(project_state.get("published", True))
+        old_revision = int(project_state.get("revision") or 0) if is_published else 0
+    else:
+        old_revision_raw = await client.get_project_revision(project.id)
+        old_revision = old_revision_raw if isinstance(old_revision_raw, int) else 0
+        is_published = old_revision > 0
 
     new_module_ids = {m.id for m in modules}
     new_package_ids = {p.id for p in packages}
@@ -253,7 +263,8 @@ async def store_project_index(
     # Unchanged reindex fast-path: skip full graph merges unless ranges are missing
     # or edges are incomplete (preserves legacy backfill and repair behavior).
     if (
-        old_revision > 0
+        is_published
+        and old_revision > 0
         and not changed
         and not missing_edges
         and not await client.has_missing_source_ranges(project.id)
@@ -264,44 +275,56 @@ async def store_project_index(
 
     root_package_ids = [p.id for p in packages if not p.parent_id]
 
-    # Large fresh ingest: keep within Neo4j's per-transaction memory budget while
-    # holding revision at 0 until final commit and deleting partial data on error.
+    # Large fresh/unpublished ingest: keep within Neo4j's per-transaction memory budget
+    # while holding published=false under a per-attempt staging token until completion.
     if (
-        old_revision == 0
-        and not old_module_ids
-        and not old_package_ids
+        not is_published
+        and old_revision == 0
         and (len(modules) > _CHUNKED_MODULE_LIMIT or len(relationships) > _CHUNKED_REL_LIMIT)
     ):
+        staging_token = uuid4().hex
         try:
             async with client.graph_update():
-                await client.create_project(project, initial_revision=0)
+                await client.claim_staging_project(project, staging_token)
+            if old_module_ids or old_package_ids:
+                await client.purge_unpublished_project_children(
+                    project.id, staging_token
+                )
+            async with client.graph_update():
                 await client.bulk_create_packages(packages)
                 await client.link_project_roots(project.id, root_package_ids)
+                await client.assert_staging_owner(project.id, staging_token)
 
             for i in range(0, len(modules), _INGEST_MODULE_CHUNK):
                 async with client.graph_update():
                     stats.nodes_created += await client.bulk_create_nodes(
                         modules[i : i + _INGEST_MODULE_CHUNK]
                     )
+                    await client.assert_staging_owner(project.id, staging_token)
 
             for i in range(0, len(relationships), _INGEST_REL_CHUNK):
                 async with client.graph_update():
                     stats.relationships_created += await client.bulk_create_relationships(
                         relationships[i : i + _INGEST_REL_CHUNK]
                     )
+                    await client.assert_staging_owner(project.id, staging_token)
 
             async with client.graph_update():
-                stats.revision = await client.set_project_revision(project.id, 1)
-        except Exception:
-            await client.delete_project_data(project.id)
+                stats.revision = await client.publish_staged_project(
+                    project.id, staging_token
+                )
+        except BaseException:
+            await client.cleanup_staged_project(project.id, staging_token)
             raise
 
         stats.changed = True
         return stats
 
     # --- one atomic transaction -----------------------------------------
+    if not is_published:
+        changed = True
     async with client.graph_update():
-        await client.create_project(project)
+        await client.create_project(project, initial_revision=1, published=True)
         await client.bulk_create_packages(packages)
         await client.link_project_roots(project.id, root_package_ids)
 
@@ -339,9 +362,12 @@ async def store_project_index(
 
         if changed:
             if old_revision == 0:
-                # First ingestion of a new project: the ON CREATE rule
-                # already set revision 1 in create_project above.
-                stats.revision = 1
+                if project_state is not None and callable(
+                    getattr(client, "set_project_revision", None)
+                ):
+                    stats.revision = await client.set_project_revision(project.id, 1)
+                else:
+                    stats.revision = 1
             else:
                 stats.revision = await client.bump_revision(project.id)
         else:

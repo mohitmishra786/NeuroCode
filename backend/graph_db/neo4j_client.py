@@ -96,6 +96,21 @@ class StaleReadError(Exception):
         )
 
 
+class StagingConflictError(Exception):
+    """Another writer took over or published a staged project."""
+
+    def __init__(self, project_key: str) -> None:
+        self.project_key = project_key
+        super().__init__(
+            f"Staging ownership lost for project '{project_key}'"
+        )
+
+
+def _project_key_from_node_id(node_id: str) -> str:
+    """Extract the canonical project key prefix from a node ID."""
+    return node_id.split("::", 1)[0] if "::" in node_id else node_id
+
+
 def _validate_relationship_type(rel_type: str) -> str:
     """
     Validate and return relationship type name.
@@ -565,7 +580,12 @@ class Neo4jClient(LoggerMixin):
     # Node operations
 
     async def create_project(
-        self, project: ProjectInfo, *, initial_revision: int = 1
+        self,
+        project: ProjectInfo,
+        *,
+        initial_revision: int = 1,
+        published: bool = True,
+        staging_token: str | None = None,
     ) -> str:
         """
         Create (or refresh) a Project node.
@@ -577,6 +597,8 @@ class Neo4jClient(LoggerMixin):
         Args:
             project: ProjectInfo describing the indexed repository
             initial_revision: Initial revision applied only on node creation
+            published: Whether the project graph is visible to readers
+            staging_token: Owner token while an unpublished chunked ingest runs
 
         Returns:
             Node ID
@@ -588,6 +610,8 @@ class Neo4jClient(LoggerMixin):
             proj.root_path = $root_path,
             proj.remote_url = $remote_url,
             proj.index_version = $index_version,
+            proj.published = $published,
+            proj.staging_token = $staging_token,
             proj.last_indexed = datetime()
         RETURN proj.id as id
         """
@@ -598,16 +622,161 @@ class Neo4jClient(LoggerMixin):
             "remote_url": project.remote_url,
             "index_version": project.index_version,
             "initial_revision": initial_revision,
+            "published": published,
+            "staging_token": staging_token,
         }
         result = await self.execute_query(query, params)
         self._record_tx_label(project.id, "Project")
         return result[0]["id"] if result else project.id
 
+    async def get_project_staging_state(self, project_key: str) -> dict[str, Any] | None:
+        """Read stored Project metadata including unpublished staging state."""
+        rows = await self.execute_query(
+            """
+            MATCH (proj:Project {id: $project_key})
+            RETURN proj.id AS id,
+                   proj.name AS name,
+                   proj.root_path AS root_path,
+                   proj.remote_url AS remote_url,
+                   proj.index_version AS index_version,
+                   coalesce(proj.revision, 0) AS revision,
+                   coalesce(proj.published, true) AS published,
+                   proj.staging_token AS staging_token
+            LIMIT 1
+            """,
+            {"project_key": project_key},
+        )
+        if not rows:
+            return None
+        row = dict(rows[0])
+        row["published"] = row.get("published") is not False
+        return row
+
+    async def claim_staging_project(
+        self, project: ProjectInfo, staging_token: str
+    ) -> None:
+        """Claim or create an unpublished Project node under ``staging_token``."""
+        rows = await self.execute_query(
+            """
+            MERGE (proj:Project {id: $id})
+            ON CREATE SET proj.revision = 0,
+                          proj.published = false,
+                          proj.staging_token = $staging_token
+            SET proj._lock = $staging_token
+            WITH proj
+            WHERE coalesce(proj.published, false) = false
+              AND coalesce(proj.revision, 0) = 0
+            SET proj.name = $name,
+                proj.root_path = $root_path,
+                proj.remote_url = $remote_url,
+                proj.index_version = $index_version,
+                proj.published = false,
+                proj.staging_token = $staging_token,
+                proj.last_indexed = datetime()
+            REMOVE proj._lock
+            RETURN proj.id AS id
+            """,
+            {
+                "id": project.id,
+                "name": project.name,
+                "root_path": str(project.root_path),
+                "remote_url": project.remote_url,
+                "index_version": project.index_version,
+                "staging_token": staging_token,
+            },
+        )
+        if not rows:
+            raise StagingConflictError(project.id)
+        self._record_tx_label(project.id, "Project")
+
+    async def assert_staging_owner(
+        self, project_key: str, staging_token: str
+    ) -> None:
+        """Lock Project node and verify ``staging_token`` still owns unpublished staging."""
+        rows = await self.execute_query(
+            """
+            MATCH (proj:Project {id: $project_key})
+            SET proj._lock = $staging_token
+            WITH proj
+            WHERE coalesce(proj.published, true) = false
+              AND proj.staging_token = $staging_token
+            REMOVE proj._lock
+            RETURN proj.id AS id
+            """,
+            {"project_key": project_key, "staging_token": staging_token},
+        )
+        if not rows:
+            raise StagingConflictError(project_key)
+
+    async def publish_staged_project(
+        self, project_key: str, staging_token: str
+    ) -> int:
+        """Atomically publish a staged project at revision 1 if still owned."""
+        rows = await self.execute_query(
+            """
+            MATCH (proj:Project {id: $project_key})
+            SET proj._lock = $staging_token
+            WITH proj
+            WHERE coalesce(proj.published, true) = false
+              AND proj.staging_token = $staging_token
+            SET proj.published = true,
+                proj.revision = 1,
+                proj.staging_token = null,
+                proj.last_indexed = datetime()
+            REMOVE proj._lock
+            RETURN proj.revision AS revision
+            """,
+            {"project_key": project_key, "staging_token": staging_token},
+        )
+        if not rows:
+            raise StagingConflictError(project_key)
+        return int(rows[0]["revision"])
+
+    async def purge_unpublished_project_children(
+        self, project_key: str, staging_token: str
+    ) -> None:
+        """Delete unpublished child nodes in bounded batches while holding staging ownership."""
+        prefix = f"{project_key}::"
+        for label in ("Variable", "Function", "Class", "Module", "Package"):
+            while True:
+                async with self.graph_update():
+                    await self.assert_staging_owner(project_key, staging_token)
+                    rows = await self.execute_query(
+                        f"MATCH (n:{label}) WHERE n.id STARTS WITH $prefix "
+                        "WITH n LIMIT 2000 DETACH DELETE n RETURN count(*) AS deleted",
+                        {"prefix": prefix},
+                    )
+                if not rows or int(rows[0]["deleted"]) == 0:
+                    break
+
+    async def cleanup_staged_project(
+        self, project_key: str, staging_token: str
+    ) -> bool:
+        """Remove staged project nodes and Project row only if owned by ``staging_token``."""
+        try:
+            await self.purge_unpublished_project_children(project_key, staging_token)
+            async with self.graph_update():
+                rows = await self.execute_query(
+                    """
+                    MATCH (proj:Project {id: $project_key})
+                    WHERE coalesce(proj.published, true) = false
+                      AND proj.staging_token = $staging_token
+                    DETACH DELETE proj
+                    RETURN count(proj) AS deleted
+                    """,
+                    {"project_key": project_key, "staging_token": staging_token},
+                )
+            return bool(rows and int(rows[0]["deleted"]) > 0)
+        except StagingConflictError:
+            return False
+
     async def set_project_revision(self, project_key: str, revision: int) -> int:
         """Set and return the project's committed graph revision."""
         query = """
         MATCH (proj:Project {id: $project_key})
-        SET proj.revision = $revision
+        SET proj.revision = $revision,
+            proj.published = true,
+            proj.staging_token = null
         RETURN proj.revision as revision
         """
         results = await self.execute_query(
@@ -758,9 +927,10 @@ class Neo4jClient(LoggerMixin):
         return results[0]["linked"] if results else 0
 
     async def list_projects(self) -> list[dict[str, Any]]:
-        """List all indexed projects."""
+        """List all published indexed projects."""
         query = """
         MATCH (proj:Project)
+        WHERE coalesce(proj.published, true) = true
         OPTIONAL MATCH (proj)-[:CONTAINS]->(root:Package)
         RETURN proj.id as id,
                proj.name as name,
@@ -776,7 +946,7 @@ class Neo4jClient(LoggerMixin):
 
     async def find_project_for_path(self, file_path: str) -> dict[str, Any] | None:
         """
-        Find the deepest indexed project whose root contains ``file_path``.
+        Find the deepest published indexed project whose root contains ``file_path``.
 
         Used by incremental updates to recover the project identity after a
         restart (no in-memory session state).
@@ -786,7 +956,8 @@ class Neo4jClient(LoggerMixin):
         """
         query = """
         MATCH (proj:Project)
-        WHERE $file_path STARTS WITH proj.root_path + '/'
+        WHERE coalesce(proj.published, true) = true
+          AND $file_path STARTS WITH proj.root_path + '/'
         RETURN proj.id as id,
                proj.root_path as root_path,
                coalesce(proj.revision, 0) as revision
@@ -1042,9 +1213,10 @@ class Neo4jClient(LoggerMixin):
         return results[0]["revision"] if results else 0
 
     async def get_project_revision(self, project_key: str) -> int:
-        """Current committed revision of a project (0 when unknown)."""
+        """Current committed revision of a published project (0 when unknown or staged)."""
         results = await self.execute_query(
             "MATCH (proj:Project {id: $project_key}) "
+            "WHERE coalesce(proj.published, true) = true "
             "RETURN coalesce(proj.revision, 0) as revision",
             {"project_key": project_key},
         )
@@ -1816,8 +1988,9 @@ class Neo4jClient(LoggerMixin):
         if project_id:
             prefix = f"{project_id}::"
             query = """
-            // Project-scoped root packages
+            // Project-scoped root packages (only when project is published)
             MATCH (proj:Project {id: $project_id})-[:CONTAINS]->(p:Package)
+            WHERE coalesce(proj.published, true) = true
             OPTIONAL MATCH (p)-[:CONTAINS]->(child)
             WITH p as node, count(child) as child_count, 'package' as node_type
             RETURN node.id as id,
@@ -1835,6 +2008,10 @@ class Neo4jClient(LoggerMixin):
             MATCH (m:Module)
             WHERE NOT EXISTS { (:Package)-[:CONTAINS]->(m) }
               AND m.id STARTS WITH $prefix
+              AND NOT EXISTS {
+                  MATCH (u:Project {id: $project_id})
+                  WHERE u.published = false
+              }
             OPTIONAL MATCH (m)-[:CONTAINS]->(child)
             WITH m as node, count(child) as child_count, 'module' as node_type
             RETURN node.id as id,
@@ -1853,9 +2030,13 @@ class Neo4jClient(LoggerMixin):
             )
 
         query = """
-        // Get root packages (packages without a parent package)
+        // Get root packages (packages without a parent package) from published projects
         MATCH (p:Package)
-        WHERE p.parent_id = '' OR p.parent_id IS NULL
+        WHERE (p.parent_id = '' OR p.parent_id IS NULL)
+          AND NOT EXISTS {
+              MATCH (u:Project {id: split(p.id, '::')[0]})
+              WHERE u.published = false
+          }
         OPTIONAL MATCH (p)-[:CONTAINS]->(child)
         WITH p as node, count(child) as child_count, 'package' as node_type
         RETURN node.id as id,
@@ -1869,9 +2050,13 @@ class Neo4jClient(LoggerMixin):
 
         UNION ALL
 
-        // Get orphan modules (modules not contained in any package)
+        // Get orphan modules (modules not contained in any package) from published projects
         MATCH (m:Module)
         WHERE NOT EXISTS { (:Package)-[:CONTAINS]->(m) }
+          AND NOT EXISTS {
+              MATCH (u:Project {id: split(m.id, '::')[0]})
+              WHERE u.published = false
+          }
         OPTIONAL MATCH (m)-[:CONTAINS]->(child)
         WITH m as node, count(child) as child_count, 'module' as node_type
         RETURN node.id as id,
@@ -1897,8 +2082,13 @@ class Neo4jClient(LoggerMixin):
         Returns:
             List of child nodes with metadata
         """
+        project_key = _project_key_from_node_id(node_id)
         query = """
         MATCH (parent {id: $node_id})-[:CONTAINS]->(child)
+        WHERE NOT EXISTS {
+            MATCH (u:Project {id: $project_key})
+            WHERE u.published = false
+        }
         OPTIONAL MATCH (child)-[:CONTAINS]->(grandchild)
         WITH child, labels(child) as labels, count(grandchild) as child_count
         RETURN child.id as id,
@@ -1931,7 +2121,9 @@ class Neo4jClient(LoggerMixin):
             END,
             child.name, child.line_number
         """
-        return await self.execute_query(query, {"node_id": node_id})
+        return await self.execute_query(
+            query, {"node_id": node_id, "project_key": project_key}
+        )
 
     async def get_node_ancestors(self, node_id: str) -> list[dict[str, Any]]:
         """
@@ -1943,9 +2135,14 @@ class Neo4jClient(LoggerMixin):
         Returns:
             List of ancestor nodes from root to parent
         """
+        project_key = _project_key_from_node_id(node_id)
         query = """
         MATCH path = (root)-[:CONTAINS*0..""" + str(_MAX_ANCESTOR_DEPTH) + """]->(node {id: $node_id})
         WHERE NOT ()-[:CONTAINS]->(root)
+          AND NOT EXISTS {
+              MATCH (u:Project {id: $project_key})
+              WHERE u.published = false
+          }
         UNWIND nodes(path) as ancestor
         WITH ancestor, labels(ancestor) as labels
         RETURN ancestor.id as id,
@@ -1959,7 +2156,9 @@ class Neo4jClient(LoggerMixin):
                    ELSE 'unknown'
                END as type
         """
-        return await self.execute_query(query, {"node_id": node_id})
+        return await self.execute_query(
+            query, {"node_id": node_id, "project_key": project_key}
+        )
 
     async def search_nodes(
         self, query_text: str, limit: int = 50, project_id: str | None = None
@@ -1979,11 +2178,23 @@ class Neo4jClient(LoggerMixin):
         # Escape special characters for Lucene query
         escaped = query_text.replace("~", "\\~").replace("*", "\\*")
 
-        project_filter = ""
         params: dict[str, Any] = {"search_text": f"{escaped}~", "limit": limit}
         if project_id:
-            project_filter = "WHERE node.id STARTS WITH $prefix"
+            project_filter = (
+                "WHERE node.id STARTS WITH $prefix "
+                "AND NOT ('Project' IN labels AND coalesce(node.published, true) = false) "
+                "AND NOT EXISTS { MATCH (u:Project {id: $project_id}) WHERE u.published = false }"
+            )
             params["prefix"] = f"{project_id}::"
+            params["project_id"] = project_id
+        else:
+            project_filter = (
+                "WHERE NOT ('Project' IN labels AND coalesce(node.published, true) = false) "
+                "AND NOT EXISTS { "
+                "MATCH (u:Project {id: CASE WHEN 'Project' IN labels THEN node.id "
+                "ELSE split(node.id, '::')[0] END}) "
+                "WHERE u.published = false }"
+            )
 
         query = f"""
         CALL db.index.fulltext.queryNodes('node_name_search', $search_text)
@@ -2018,9 +2229,14 @@ class Neo4jClient(LoggerMixin):
         Returns:
             List of related nodes with relationship types
         """
+        project_key = _project_key_from_node_id(node_id)
         query = """
         MATCH (node {id: $node_id})-[r]-(related)
         WHERE NOT type(r) = 'CONTAINS'
+          AND NOT EXISTS {
+              MATCH (u:Project {id: $project_key})
+              WHERE u.published = false
+          }
         WITH related, type(r) as rel_type, labels(related) as labels,
              CASE WHEN startNode(r) = node THEN 'outgoing' ELSE 'incoming' END as direction
         RETURN related.id as id,
@@ -2036,7 +2252,9 @@ class Neo4jClient(LoggerMixin):
                    ELSE 'unknown'
                END as type
         """
-        return await self.execute_query(query, {"node_id": node_id})
+        return await self.execute_query(
+            query, {"node_id": node_id, "project_key": project_key}
+        )
 
     async def get_node_by_id(self, node_id: str) -> dict[str, Any] | None:
         """
@@ -2048,6 +2266,7 @@ class Neo4jClient(LoggerMixin):
         Returns:
             Node data or None if not found
         """
+        project_key = _project_key_from_node_id(node_id)
         query = """
         CALL {
             WITH $node_id AS nid
@@ -2066,7 +2285,14 @@ class Neo4jClient(LoggerMixin):
             MATCH (n:Package {id: nid}) RETURN n, labels(n) as labels
             UNION ALL
             WITH $node_id AS nid
-            MATCH (n:Project {id: nid}) RETURN n, labels(n) as labels
+            MATCH (n:Project {id: nid})
+            WHERE coalesce(n.published, true) = true
+            RETURN n, labels(n) as labels
+        }
+        WITH n, labels
+        WHERE NOT EXISTS {
+            MATCH (u:Project {id: $project_key})
+            WHERE u.published = false
         }
         WITH n, labels
         LIMIT 1
@@ -2076,7 +2302,9 @@ class Neo4jClient(LoggerMixin):
                labels,
                child_count
         """
-        result = await self.execute_query(query, {"node_id": node_id})
+        result = await self.execute_query(
+            query, {"node_id": node_id, "project_key": project_key}
+        )
         if not result:
             return None
 
@@ -2153,8 +2381,13 @@ class Neo4jClient(LoggerMixin):
             - outgoing: Nodes connected via CALLS/IMPORTS/INHERITS
             - edges: Edge details
         """
+        project_key = _project_key_from_node_id(node_id)
         query = """
         MATCH (n {id: $node_id})
+        WHERE NOT EXISTS {
+            MATCH (u:Project {id: $project_key})
+            WHERE u.published = false
+        }
         WITH n, labels(n) as node_labels
 
         // Get children via CONTAINS with grandchild counts
@@ -2205,7 +2438,9 @@ class Neo4jClient(LoggerMixin):
                [c IN children WHERE c.id IS NOT NULL] as children,
                [o IN outgoing WHERE o.target_id IS NOT NULL] as outgoing
         """
-        result = await self.execute_query(query, {"node_id": node_id})
+        result = await self.execute_query(
+            query, {"node_id": node_id, "project_key": project_key}
+        )
 
         if not result:
             return {"node": None, "children": [], "outgoing": [], "edges": []}
@@ -2254,9 +2489,13 @@ class Neo4jClient(LoggerMixin):
             if type_filter.lower() in type_map:
                 type_clause = f"AND '{type_map[type_filter.lower()]}' IN labels(child)"
 
+        project_key = _project_key_from_node_id(node_id)
         query = f"""
         MATCH (parent {{id: $node_id}})-[:CONTAINS]->(child)
-        WHERE true {type_clause}
+        WHERE NOT EXISTS {{
+            MATCH (u:Project {{id: $project_key}})
+            WHERE u.published = false
+        }} {type_clause}
         WITH child, labels(child) as labels
         OPTIONAL MATCH (child)-[:CONTAINS]->(grandchild)
         WITH child, labels, count(grandchild) as child_count
@@ -2285,6 +2524,7 @@ class Neo4jClient(LoggerMixin):
         """
         result = await self.execute_query(query, {
             "node_id": node_id,
+            "project_key": project_key,
             "limit": limit,
             "offset": offset
         })
@@ -2320,8 +2560,13 @@ class Neo4jClient(LoggerMixin):
             List of nodes at the specified depth
         """
         if root_id:
+            project_key = _project_key_from_node_id(root_id)
             query = """
             MATCH (root {id: $root_id})-[:CONTAINS*""" + str(depth) + """]->(node)
+            WHERE NOT EXISTS {
+                MATCH (u:Project {id: $project_key})
+                WHERE u.published = false
+            }
             WITH node, labels(node) as labels
             OPTIONAL MATCH (node)-[:CONTAINS]->(child)
             WITH node, labels, count(child) as child_count
@@ -2341,7 +2586,10 @@ class Neo4jClient(LoggerMixin):
                    END as type
             LIMIT $limit
             """
-            return await self.execute_query(query, {"root_id": root_id, "limit": limit})
+            return await self.execute_query(
+                query,
+                {"root_id": root_id, "project_key": project_key, "limit": limit},
+            )
         else:
             # Get root-level nodes if no root_id
             return await self.get_root_nodes()
@@ -2365,8 +2613,13 @@ class Neo4jClient(LoggerMixin):
         Returns:
             Dictionary containing the node and its nested children
         """
+        project_key = _project_key_from_node_id(root_id)
         query = """
         MATCH (root {id: $root_id})
+        WHERE NOT EXISTS {
+            MATCH (u:Project {id: $project_key})
+            WHERE u.published = false
+        }
         WITH root, labels(root) as root_labels
         OPTIONAL MATCH path = (root)-[:CONTAINS*1..""" + str(max_depth) + """]->(descendant)
         WITH root, root_labels, descendant, length(path) as depth, labels(descendant) as desc_labels
@@ -2398,7 +2651,9 @@ class Neo4jClient(LoggerMixin):
                END as type,
                descendants
         """
-        result = await self.execute_query(query, {"root_id": root_id})
+        result = await self.execute_query(
+            query, {"root_id": root_id, "project_key": project_key}
+        )
 
         if not result:
             return {"id": root_id, "name": "", "type": "unknown", "children": []}
@@ -2423,8 +2678,13 @@ class Neo4jClient(LoggerMixin):
         Returns:
             List of connected nodes with edge information
         """
+        project_key = _project_key_from_node_id(node_id)
         query = """
         MATCH (n {id: $node_id})
+        WHERE NOT EXISTS {
+            MATCH (u:Project {id: $project_key})
+            WHERE u.published = false
+        }
         OPTIONAL MATCH (n)-[out]->(target)
         WHERE NOT type(out) IN ['CONTAINS']
         WITH n, collect({
@@ -2451,7 +2711,9 @@ class Neo4jClient(LoggerMixin):
 
         RETURN [c IN outgoing + incoming WHERE c.id IS NOT NULL] as connections
         """
-        result = await self.execute_query(query, {"node_id": node_id})
+        result = await self.execute_query(
+            query, {"node_id": node_id, "project_key": project_key}
+        )
         return result[0]["connections"] if result else []
 
     # ------------------------------------------------------------------
@@ -2460,6 +2722,7 @@ class Neo4jClient(LoggerMixin):
 
     async def get_impact_node(self, node_id: str) -> dict[str, Any] | None:
         """Fetch basic node metadata needed for impact analysis validation."""
+        project_key = _project_key_from_node_id(node_id)
         query = """
         CALL {
             WITH $node_id AS nid
@@ -2478,7 +2741,14 @@ class Neo4jClient(LoggerMixin):
             MATCH (n:Package {id: nid}) RETURN n
             UNION ALL
             WITH $node_id AS nid
-            MATCH (n:Project {id: nid}) RETURN n
+            MATCH (n:Project {id: nid})
+            WHERE coalesce(n.published, true) = true
+            RETURN n
+        }
+        WITH n
+        WHERE NOT EXISTS {
+            MATCH (u:Project {id: $project_key})
+            WHERE u.published = false
         }
         RETURN n.id AS id,
                n.name AS name,
@@ -2488,7 +2758,9 @@ class Neo4jClient(LoggerMixin):
                n.line_number AS line_number
         LIMIT 1
         """
-        results = await self.execute_query(query, {"node_id": node_id})
+        results = await self.execute_query(
+            query, {"node_id": node_id, "project_key": project_key}
+        )
         return results[0] if results else None
 
     async def get_structural_children_frontier(
