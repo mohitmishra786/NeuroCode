@@ -2792,6 +2792,54 @@ class Neo4jClient(LoggerMixin):
         )
         return results[0] if results else None
 
+    async def get_file_symbol_spans(
+        self, project_key: str, relative_path: str
+    ) -> dict[str, Any] | None:
+        """Fetch published project root and all symbol source spans for one file."""
+        proj_rows = await self.execute_query(
+            """
+            MATCH (proj:Project {id: $project_key})
+            WHERE coalesce(proj.published, true) = true
+            RETURN proj.id AS project_id,
+                   proj.root_path AS root_path,
+                   coalesce(proj.revision, 0) AS revision
+            LIMIT 1
+            """,
+            {"project_key": project_key},
+        )
+        if not proj_rows:
+            return None
+        proj = proj_rows[0]
+        module_id = f"{project_key}::{relative_path}"
+        symbol_rows = await self.execute_query(
+            """
+            MATCH (m:Module {id: $module_id})
+            WHERE m.relative_path = $relative_path
+            OPTIONAL MATCH (m)-[:CONTAINS*0..8]->(sym)
+            WHERE sym:Module OR sym:Class OR sym:Function OR sym:Variable
+            RETURN DISTINCT m.id AS module_id,
+                   m.content_hash AS content_hash,
+                   sym.id AS id,
+                   sym.name AS name,
+                   sym.qualified_name AS qualified_name,
+                   labels(sym) AS labels,
+                   sym.is_method AS is_method,
+                   sym.start_line AS start_line,
+                   sym.start_column AS start_column,
+                   sym.end_line AS end_line,
+                   sym.end_column AS end_column,
+                   sym.start_byte AS start_byte,
+                   sym.end_byte AS end_byte
+            """,
+            {"module_id": module_id, "relative_path": relative_path},
+        )
+        return {
+            "project_id": proj["project_id"],
+            "root_path": proj.get("root_path") or "",
+            "revision": int(proj.get("revision") or 0),
+            "symbols": symbol_rows,
+        }
+
     async def get_structural_children_frontier(
         self,
         frontier_ids: list[str],

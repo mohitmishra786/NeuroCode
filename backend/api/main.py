@@ -155,7 +155,10 @@ def create_app() -> FastAPI:
         request: Request, exc: HTTPException
     ) -> JSONResponse:
         headers = None
-        if request.url.path.startswith("/graph/source/"):
+        if (
+            request.url.path.startswith("/graph/source/")
+            or request.url.path == "/graph/symbol-at-position"
+        ):
             headers = {"Cache-Control": "no-store"}
         return JSONResponse(
             status_code=exc.status_code,

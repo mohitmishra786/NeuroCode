@@ -44,6 +44,10 @@ from graph_db.impact_service import (
 )
 from graph_db.ingest import IncompleteIngestionError, is_package_dir, store_project_index
 from graph_db.neo4j_client import Neo4jClient
+from graph_db.position_service import (
+    SymbolAtPositionResponse,
+    resolve_symbol_at_position,
+)
 from graph_db.source_service import (
     MAX_CONTEXT_LINES,
     SourceError,
@@ -222,6 +226,7 @@ class ProjectResponse(BaseModel):
     remote_url: str | None = None
     index_version: int | None = None
     last_indexed: str | None = None
+    revision: int = 0
     root_count: int = 0
 
 
@@ -247,6 +252,7 @@ async def list_projects(
                 remote_url=r.get("remote_url"),
                 index_version=r.get("index_version"),
                 last_indexed=r.get("last_indexed"),
+                revision=int(r.get("revision") or 0),
                 root_count=r.get("root_count", 0),
             )
             for r in results
@@ -1479,6 +1485,33 @@ def _package_chain_ids(
                     f"{project_key}::{parent.relative_to(root).as_posix()}"
                 )
     return package_ids
+
+
+@router.get("/symbol-at-position", response_model=SymbolAtPositionResponse)
+async def get_symbol_at_position(
+    response: Response,
+    project: str = Query(..., min_length=1, description="Exact indexed project key"),
+    relative_path: str = Query(..., min_length=1, description="Project-relative POSIX path"),
+    line: int = Query(..., ge=0, description="Zero-based editor line index"),
+    character: int = Query(
+        ..., ge=0, description="Zero-based UTF-16 code-unit offset on line"
+    ),
+    expected_revision: int | None = Query(default=None, ge=0),
+    client: Neo4jClient = Depends(get_client),
+) -> SymbolAtPositionResponse:
+    """Resolve an editor cursor position to the innermost indexed symbol."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await resolve_symbol_at_position(
+            client,
+            project=project,
+            relative_path=relative_path,
+            line=line,
+            character=character,
+            expected_revision=expected_revision,
+        )
+    except SourceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail()) from None
 
 
 @router.get("/source/{node_id:path}", response_model=SourceExcerptResponse)

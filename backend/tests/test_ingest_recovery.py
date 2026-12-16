@@ -230,6 +230,7 @@ async def test_barriers_before_publication_hide_partial_project_across_readers(
                     "remote_url": None,
                     "index_version": 2,
                     "last_indexed": projects[0]["last_indexed"],
+                    "revision": 1,
                     "root_count": 0,
                 }
             ]
