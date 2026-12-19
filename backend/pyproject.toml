@@ -39,7 +39,7 @@ dependencies = [
     "pydantic==2.14.4",
     "pydantic-settings==2.14.2",
     "structlog==26.1.0",
-    "httpx==0.26.0",
+    "httpx==0.29.0",
     "websockets==16.1.1",
 ]
 

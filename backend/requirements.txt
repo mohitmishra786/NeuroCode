@@ -20,7 +20,7 @@ tree-sitter-go>=0.25.0
 watchdog>=7.1.1
 
 # HTTP Client
-httpx>=0.26.0
+httpx>=0.29.0
 
 # WebSocket
 websockets>=16.1.1
