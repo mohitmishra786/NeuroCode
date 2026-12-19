@@ -23,7 +23,7 @@ watchdog>=7.1.1
 httpx>=0.26.0
 
 # WebSocket
-websockets>=16.1.1
+websockets>=17.4
 
 # Logging
 structlog>=26.1.0
